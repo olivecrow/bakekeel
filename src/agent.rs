@@ -193,7 +193,7 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
             0,
             json!({"tool":"bakekeel","interface_version":1,"version":VERSION,
             "release_tag":option_env!("KEEL_RELEASE_TAG"),"operations":OPS,"limits":{"request_bytes":MAX_JOB_BYTES},
-            "features":["file_jobs","stdin","cpu","full_bake","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8"],
+            "features":["file_jobs","stdin","cpu","full_bake","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
             "maps":["normal_ts","ao","curvature","thickness"],"platform":{"backend":"cpu","max_axis_px":4096}}),
         ),
         ["describe", name, "--schema", "--json"] if OPS.contains(name) => {

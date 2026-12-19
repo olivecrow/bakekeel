@@ -428,3 +428,145 @@ fn signed_bend_and_named_uv() {
         "UV_PROOF"
     );
 }
+
+#[test]
+fn bit_depth_controls_storage_validation_and_packing() {
+    let (d, _, mut q) = setup();
+    let desc = command(d.path(), &["describe", "--json"], "", 0);
+    assert!(
+        desc["formats"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("linear_png16"))
+    );
+    for op in ["check", "plan", "run"] {
+        let doc = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
+        let schema = &doc["request_schema"]["$defs"]["Params"]["properties"]["bit_depth"];
+        assert_eq!(schema["enum"], json!([8, 16]));
+        assert_eq!(schema["default"], 8);
+    }
+    for v in [json!(0), json!(12), json!(256), json!("16"), Value::Null] {
+        q["params"]["bit_depth"] = v;
+        cli(&d, "run", &q, 2);
+        assert!(!d.path().join("out").exists());
+    }
+    q["params"]["bit_depth"] = json!(16);
+    assert_eq!(cli(&d, "plan", &q, 0)["result"]["bit_depth"], 16);
+    bake(&d, &mut q, "wide");
+    let check = verify("wide");
+    assert_eq!(cli(&d, "check", &check, 0)["result"]["bit_depth"], 16);
+    let mut common = check.clone();
+    common["inputs"]["result"] = json!("wide/keel_result.json");
+    assert_eq!(cli(&d, "check", &common, 0)["result"]["bit_depth"], 16);
+    let wide = |name: &str| -> Vec<u16> {
+        let bytes = read(&d, name);
+        bytes
+            .chunks_exact(2)
+            .map(|v| u16::from_be_bytes([v[0], v[1]]))
+            .collect()
+    };
+    let n = wide("wide/metal/normal.png");
+    let mask = wide("wide/metal/mask.png");
+    let i = 16 * 32 + 16;
+    assert_eq!(n.len(), 32 * 32 * 3);
+    assert_eq!(mask.len(), 32 * 32 * 4);
+    assert_eq!(&n[3 * i..3 * i + 3], &[32768, 32768, 65535]);
+    assert_eq!(mask[4 * i], 65535);
+    assert_eq!(mask[4 * i + 1], 32768);
+    assert!(mask[4 * i + 2].abs_diff(32768) <= 1);
+    assert_eq!(mask[4 * i + 3], 65535);
+    // A genuine midpoint in UNORM16 cannot come from replicating an 8-bit channel.
+    assert_ne!(n[i * 3] % 257, 0);
+    basic(&mut q, json!(["ao"]));
+    bake(&d, &mut q, "scalar");
+    let ao = wide("scalar/metal/ao.png");
+    q["params"]["outputs"] =
+        json!([{"file":"inverse.png","channels":[1,{"source":"ao","invert":true},0]}]);
+    bake(&d, &mut q, "inverted");
+    let inv = wide("inverted/metal/inverse.png");
+    for j in 0..1024 {
+        assert_eq!(mask[4 * j], ao[j]);
+        assert_eq!(&inv[3 * j..3 * j + 3], &[u16::MAX, u16::MAX - ao[j], 0]);
+    }
+    // Matching file hashes cannot make a PNG with a different bit depth pass.
+    let path = d.path().join("wide/bake_result.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["params"]["bit_depth"] = json!(8);
+    fs::write(path, m.to_string()).unwrap();
+    assert_eq!(
+        cli(&d, "check", &check, 3)["diagnostics"][0]["code"],
+        "CORRUPT_OUTPUT"
+    );
+}
+
+#[test]
+fn legacy_depth_and_partial_tiles() {
+    let (d, _, mut q) = setup();
+    q["params"]["resolution_px"] = json!([67, 257]);
+    q["params"]["samples_per_axis"] = json!(1);
+    q["params"]["ao_rays"] = json!(8);
+    bake(&d, &mut q, "default");
+    q["params"]["bit_depth"] = json!(8);
+    bake(&d, &mut q, "explicit");
+    for name in ["normal.png", "mask.png"] {
+        let raw = read(&d, &format!("default/metal/{name}"));
+        assert_eq!(raw, read(&d, &format!("explicit/metal/{name}")));
+    }
+    let path = d.path().join("default/bake_result.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["params"].as_object_mut().unwrap().remove("bit_depth");
+    fs::write(path, m.to_string()).unwrap();
+    assert_eq!(
+        cli(&d, "check", &verify("default"), 0)["result"]["bit_depth"],
+        8
+    );
+}
+
+#[test]
+fn ao_across_tile_and_band_boundaries() {
+    let (d, mut a, mut q) = setup();
+    basic(&mut q, json!(["ao"]));
+    let mut lid = a["pairs"][0].clone();
+    lid["id"] = json!("lid");
+    lid["set"] = json!("roof");
+    lid["transform"] = json!([
+        [1, 0, 0, 0.05],
+        [0, -1, 0, 0.008],
+        [0, 0, 1, 0.05],
+        [0, 0, 0, 1]
+    ]);
+    a["pairs"].as_array_mut().unwrap().push(lid);
+    asset(&d, &a);
+    q["params"]["resolution_px"] = json!([128, 512]);
+    q["params"]["samples_per_axis"] = json!(1);
+    q["params"]["ao_rays"] = json!(24);
+    q["params"]["padding_px"] = json!(6);
+    // Move both charts by an even number of texels so sample rotations
+    // agree. The shadow edge crosses the 256-row boundary in the first job.
+    let shifted = LOW.replace("0.125", "0.1875").replace("0.875", "0.9375");
+    for bits in [8, 16] {
+        q["params"]["bit_depth"] = json!(bits);
+        let mut outputs = vec![];
+        for (name, obj) in [("first", LOW), ("shifted", &shifted)] {
+            fs::write(d.path().join("low.obj"), obj).unwrap();
+            let name = format!("{name}-{bits}");
+            bake(&d, &mut q, &name);
+            outputs.push(read(&d, &format!("{name}/metal/ao.png")));
+        }
+        let [first, second] = outputs.as_slice() else {
+            unreachable!()
+        };
+        let step = bits / 8;
+        assert!(first[(320 * 128 + 96) * step] < 230);
+        assert_eq!(first[(180 * 128 + 32) * step], 255);
+        for y in 32..512 {
+            let i = y * 128 * step;
+            let j = ((y - 32) * 128 + 8) * step;
+            assert_eq!(
+                &first[i..i + 120 * step],
+                &second[j..j + 120 * step],
+                "row {y}"
+            );
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # BakeKeel · agent quick start
 
-Run `.\bakekeel.exe describe --json` once per build. For new options use `.\bakekeel.exe describe run --schema --json`.
+Run `.\bakekeel.exe describe --json` once per build. If `formats` includes `linear_png16`, use `params.bit_depth` 8 (default) or 16. For new options use `.\bakekeel.exe describe run --schema --json`.
 
 In PowerShell at the package root run `.\bakekeel.exe plan --request examples/job.json --json`, then `.\bakekeel.exe run --request examples/job.json --json`. Use a fresh output directory each time.
 

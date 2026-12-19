@@ -46,6 +46,9 @@ pub struct Layout {
 pub struct Params {
     #[schemars(length(min = 1, max = 4))]
     pub maps: Vec<Map>,
+    /// Unsigned linear PNG bits per channel for all selected maps. Defaults to 8.
+    #[serde(default = "default_bit_depth")]
+    pub bit_depth: u8,
     /// Width and height, 1..4096 each.
     pub resolution_px: [u32; 2],
     /// +Y or -Y
@@ -74,6 +77,10 @@ pub struct Params {
     pub outputs: Option<Vec<Layout>>,
 }
 
+fn default_bit_depth() -> u8 {
+    8
+}
+
 pub fn portable(s: &str) -> bool {
     let base = s.split('.').next().unwrap().to_ascii_uppercase();
     !s.is_empty()
@@ -90,6 +97,12 @@ pub fn portable(s: &str) -> bool {
 impl Params {
     pub fn layouts(&self) -> Result<Vec<Layout>> {
         use Source::*;
+        if !matches!(self.bit_depth, 8 | 16) {
+            return Err(
+                invalid("INVALID_BIT_DEPTH", "Use 8 or 16 bits per PNG channel")
+                    .at("params.bit_depth"),
+            );
+        }
         let selected: BTreeSet<_> = self.maps.iter().copied().collect();
         let valid = |v: f32| v > 0. && v <= 10000.;
         if selected.len() != self.maps.len()

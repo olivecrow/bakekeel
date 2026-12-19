@@ -7,6 +7,8 @@ pub fn describe(op: &str) -> Value {
         req["$defs"][k] = v.clone()
     }
     params.as_object_mut().unwrap().remove("$defs");
+    params["properties"]["bit_depth"] = json!({"type":"integer","enum":[8,16],"default":8,
+        "description":"Linear PNG bits per channel across all selected maps."});
     params["properties"]["normal_y"] = json!({"enum":["+Y","-Y"]});
     params["properties"]["resolution_px"]["items"] =
         json!({"type":"integer","minimum":1,"maximum":4096});
@@ -79,6 +81,7 @@ pub fn describe(op: &str) -> Value {
         properties["files_total"] = count.clone();
         properties["inputs_total"] = count.clone();
     }
+    properties["bit_depth"] = json!({"type":"integer","enum":[8,16]});
     properties["truncated"] = json!({"type":"boolean"});
     if op != "plan" {
         properties["coverage"] = json!({"type":"object","maxProperties":2,"additionalProperties":schema_for!(Coverage),
@@ -116,6 +119,6 @@ pub fn describe(op: &str) -> Value {
         "request_schema":req,"result_schema":result,"asset_schema":schema_for!(Asset),
         "handoff_input_schema":schema_for!(provider::HandoffInput),
         "effects":{"reads":reads,"writes":writes,"dry_run":op!="check","replaces_files":false},
-        "units":{"distances":"meters","resolution":"pixels","channels":"linear unorm8"},
+        "units":{"distances":"meters","resolution":"pixels","channels":"linear unorm8 or unorm16"},
         "ao":{"minimum_m":0.00001,"distribution":"cosine","attenuation":"linear","backfaces":"ignore","spread_deg":180}})
 }

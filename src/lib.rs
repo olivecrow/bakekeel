@@ -3,12 +3,15 @@ mod agent;
 mod json_input;
 pub use agent::{cli, cli_error, job};
 mod bvh;
+mod image;
 mod mesh;
 mod model;
 mod provider;
 mod render;
 mod schema;
+mod world;
 pub use model::*;
+use rayon::prelude::*;
 use render::Coverage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -113,8 +116,10 @@ fn set_ids(scene: &mesh::Scene) -> BTreeMap<String, Vec<String>> {
         .sets
         .iter()
         .map(|(set, faces)| {
-            let mut names: Vec<_> = faces.iter().map(|(i, _)| scene.ids[*i].clone()).collect();
-            names.dedup();
+            let names = faces
+                .chunk_by(|a, b| a.0 == b.0)
+                .map(|part| scene.ids[part[0].0].clone())
+                .collect();
             (set.clone(), names)
         })
         .collect()
@@ -126,32 +131,74 @@ fn color(n: usize) -> png::ColorType {
         _ => png::ColorType::Rgba,
     }
 }
-fn png_bytes(size: [u32; 2], layout: &Layout, data: &[u8]) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let mut e = png::Encoder::new(&mut bytes, size[0], size[1]);
-    e.set_color(color(layout.channels.len()));
-    e.set_depth(png::BitDepth::Eight);
-    e.set_compression(png::Compression::Fastest);
-    let mut w = e.write_header().map_err(io)?;
-    w.write_image_data(data).map_err(io)?;
-    w.finish().map_err(io)?;
-    Ok(bytes)
+fn file_digest(file: &mut fs::File, cancel: &AtomicBool) -> Result<(u64, String)> {
+    use std::io::Read;
+    let mut hash = Sha256::new();
+    let mut size = 0;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        cancelled(cancel)?;
+        let n = file.read(&mut buf).map_err(incomplete)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((size, format!("{:x}", hash.finalize())))
 }
-fn verify_png(bytes: &[u8], size: [u32; 2], channels: usize) -> Result<()> {
+fn incomplete(e: std::io::Error) -> Failure {
+    fail(1, "CHECK_INCOMPLETE", e)
+}
+fn verify_png(
+    dir: &Path,
+    record: &FileRecord,
+    p: &Params,
+    staged: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use std::io::{BufReader, Seek};
+    let mut file = fs::File::open(dir.join(&record.path)).map_err(incomplete)?;
+    let (size, sha) = file_digest(&mut file, cancel)?;
+    if record.bytes != size || record.sha256 != sha {
+        return Err(if staged {
+            fail(1, "CHECK_INCOMPLETE", "Output changed")
+        } else {
+            reject("CORRUPT_OUTPUT", &record.path)
+        });
+    }
+    file.rewind().map_err(incomplete)?;
+    let size = p.resolution_px;
+    let depth = p.bit_depth;
+    let channels = record.channels.len();
     let bad = || reject("CORRUPT_OUTPUT", "Unexpected PNG format or data");
-    let mut r = png::Decoder::new(std::io::Cursor::new(bytes))
+    let mut r = png::Decoder::new(BufReader::new(file))
         .read_info()
         .map_err(|_| bad())?;
     let i = r.info();
     if [i.width, i.height] != size
         || i.color_type != color(channels)
-        || i.bit_depth != png::BitDepth::Eight
+        || i.bit_depth as u8 != depth
         || i.animation_control.is_some()
     {
         return Err(bad());
     }
-    let mut buf = vec![0; size[0] as usize * size[1] as usize * channels];
-    r.next_frame(&mut buf).map_err(|_| bad())?;
+    if i.interlaced {
+        return Err(bad());
+    }
+    let expected = size[0] as usize * channels * (depth as usize / 8);
+    for _ in 0..size[1] {
+        cancelled(cancel)?;
+        if r.next_row()
+            .map_err(|_| bad())?
+            .is_none_or(|row| row.data().len() != expected)
+        {
+            return Err(bad());
+        }
+    }
+    if r.next_row().map_err(|_| bad())?.is_some() {
+        return Err(bad());
+    }
     r.finish().map_err(|_| bad())?;
     Ok(())
 }
@@ -164,10 +211,10 @@ fn destination(dir: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn verify_inputs(inputs: &BTreeMap<PathBuf, String>) -> Result<()> {
+fn verify_inputs(inputs: &BTreeMap<PathBuf, String>, cancel: &AtomicBool) -> Result<()> {
     for (path, hash) in inputs {
-        let bytes = fs::read(path).map_err(|e| fail(1, "CHECK_INCOMPLETE", e))?;
-        if sha(&bytes) != *hash {
+        let mut file = fs::File::open(path).map_err(incomplete)?;
+        if file_digest(&mut file, cancel)?.1 != *hash {
             return Err(reject("INPUT_DRIFT", "Source digest changed"));
         }
     }
@@ -267,6 +314,9 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             .any(|(k, v)| doc.get(k) != Some(v))
             || report["pairs"] != m.pair_ids.len()
             || report["sets"] != m.sets.len()
+            || report
+                .get("bit_depth")
+                .map_or(m.params.bit_depth != 8, |v| *v != m.params.bit_depth)
             || report["coverage"] != json!(m.coverage)
         {
             return Err(bad());
@@ -305,6 +355,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
     {
         return Err(bad());
     }
+    drop(scene);
     let [w, h] = m.params.resolution_px;
     let mut records = m.outputs.iter();
     for set in m.sets.keys() {
@@ -322,15 +373,11 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             if f.path != format!("{set}/{}", layout.file) || layout.channels != f.channels {
                 return Err(bad());
             }
-            let data = fs::read(base.join(&f.path)).map_err(|e| fail(1, "CHECK_INCOMPLETE", e))?;
-            if f.bytes != data.len() as u64 || f.sha256 != sha(&data) {
-                return Err(reject("CORRUPT_OUTPUT", &f.path));
-            }
-            verify_png(&data, [w, h], layout.channels.len())?;
+            verify_png(base, f, &m.params, false, cancel)?;
         }
     }
     Ok(coverage_reply(
-        json!({"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()}),
+        json!({"bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()}),
         &m.coverage,
     ))
 }
@@ -346,7 +393,7 @@ fn relative(inputs: &BTreeMap<PathBuf, String>, root: &Path) -> Result<BTreeMap<
         .collect()
 }
 fn publish(
-    scene: &mesh::Scene,
+    scene: &mut mesh::Scene,
     asset: &Path,
     dir: &Path,
     params: &Params,
@@ -386,12 +433,18 @@ fn publish(
         outputs: vec![],
         timings_ms: BTreeMap::new(),
     };
-    let trees = render::build(scene);
+    let trees = world::World::new(
+        &scene.high,
+        params
+            .ao_distance_m
+            .filter(|_| params.maps.contains(&Map::Ao)),
+    );
     m.timings_ms.insert("prepare".into(), ms(start));
 
-    for (set, faces) in &scene.sets {
+    for (set, mut faces) in std::mem::take(&mut scene.sets) {
         let t = Instant::now();
-        let image = render::render(faces, &trees, params, cancel)?;
+        let image = render::render(&mut faces, &trees, params, cancel)?;
+        drop(faces);
         m.timings_ms.insert(format!("{set}/render"), ms(t));
         m.coverage.insert(set.clone(), image.coverage.clone());
         if !image.coverage.passed() {
@@ -399,36 +452,39 @@ fn publish(
             e.data = Some(coverage_reply(json!({}), &m.coverage));
             return Err(e);
         }
-        fs::create_dir(dir.join(set)).map_err(io)?;
-        for layout in layouts {
-            cancelled(cancel)?;
-            let path = format!("{set}/{}", layout.file);
-            let data = png_bytes(params.resolution_px, layout, &image.pack(layout))?;
-            let digest = sha(&data);
-            let tmp = dir.join(format!("{path}.part"));
-            fs::write(&tmp, &data).map_err(io)?;
-            fs::rename(tmp, dir.join(&path)).map_err(io)?;
-            m.outputs.push(FileRecord {
-                path: path.clone(),
-                bytes: data.len() as u64,
-                sha256: digest.clone(),
-                channels: layout.channels.clone(),
-            });
+        fs::create_dir(dir.join(&set)).map_err(io)?;
+        // Keep at most two encoders alive, and preserve layout order in both manifests.
+        for pair in layouts.chunks(2) {
+            let records = pair
+                .par_iter()
+                .map(|layout| {
+                    cancelled(cancel)?;
+                    let path = format!("{set}/{}", layout.file);
+                    let tmp = dir.join(format!("{path}.part"));
+                    let (bytes, sha256) = image.save(&tmp, layout, cancel)?;
+                    fs::rename(tmp, dir.join(&path)).map_err(io)?;
+                    Ok(FileRecord {
+                        path,
+                        bytes,
+                        sha256,
+                        channels: layout.channels.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            m.outputs.extend(records);
         }
     }
+    drop(trees);
+    drop(std::mem::take(&mut scene.high));
     let files_ms = ms(start);
     m.timings_ms.insert("through_files".into(), files_ms);
-    verify_inputs(&scene.inputs)?;
+    verify_inputs(&scene.inputs, cancel)?;
     for f in &m.outputs {
-        let bytes = fs::read(dir.join(&f.path)).map_err(io)?;
-        if sha(&bytes) != f.sha256 {
-            return Err(fail(1, "CHECK_INCOMPLETE", "Output changed"));
-        }
-        verify_png(&bytes, params.resolution_px, f.channels.len())?;
+        verify_png(dir, f, params, true, cancel)?;
     }
     m.timings_ms.insert("verified".into(), ms(start));
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
-    let result = json!({"pairs":scene.ids.len(),"sets":scene.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
+    let result = json!({"bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
     write_record(dir, BAKE_MANIFEST, &bytes)?;
@@ -463,7 +519,9 @@ fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Va
     let asset = base.join(req.inputs.asset.unwrap());
     let params: Params = serde_json::from_value(req.params)
         .map_err(|e| invalid("INVALID_PARAMS", e).at("params"))?;
-    let layouts = params.layouts().map_err(|e| e.at("params"))?;
+    let layouts = params
+        .layouts()
+        .map_err(|e| if e.field.is_some() { e } else { e.at("params") })?;
     let writing = op == "run" && !req.dry_run;
     let out = req.output_dir.map(|v| base.join(v));
     if writing {
@@ -472,11 +530,11 @@ fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Va
                 .ok_or_else(|| invalid("OUTPUT_DIR", "Missing output_dir"))?,
         )?;
     }
-    let scene = mesh::load(&asset, &params, cancel)?;
+    let mut scene = mesh::load(&asset, &params, cancel)?;
     cancelled(cancel)?;
     if writing {
         return publish(
-            &scene,
+            &mut scene,
             &asset,
             &out.unwrap(),
             &params,
@@ -487,7 +545,7 @@ fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Va
     }
     if op == "check" {
         return Ok((
-            json!({"pairs":scene.ids.len(),"sets":scene.sets.len(),
+            json!({"bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
             "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
             "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()}),
             vec![],
@@ -506,7 +564,7 @@ fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Va
         .take(16)
         .collect();
     let input_base = base.canonicalize().map_err(io)?;
-    let mut data = json!({"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
+    let mut data = json!({"bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
         "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
         "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>(),
         "inputs":scene.inputs.keys().filter_map(|p|pathdiff::diff_paths(p,&input_base)).take(16).collect::<Vec<_>>(),"blockers":[]});

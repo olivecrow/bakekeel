@@ -1,6 +1,6 @@
 # BakeKeel design
 
-**Current milestone** — Full High → Low baking of every pair and set. Select normal_ts, ao, curvature and thickness. Pack linear 8-bit PNGs. Compare normal_ts + ao on the fixed 512 px relief tile. The local run met the speed goal. Accuracy gains fell short of the joint threshold. See [verification](docs/verification.md).
+**Current milestone** — Full High → Low baking of every pair and set. Select normal_ts, ao, curvature and thickness. Pack linear 8- or 16-bit PNGs. See [CPU and memory measurements](docs/performance.md). Compare normal_ts + ao on the fixed 512 px relief tile. The local run met the speed goal. Accuracy gains fell short of the joint threshold. See [verification](docs/verification.md).
 
 ## Later work
 

@@ -1,6 +1,8 @@
+use crate::image::{Format, Image};
 use crate::{
     bvh::{Hit, Mode, Tree},
-    mesh::{Face, Mesh, Scene},
+    mesh::{Face, Mesh},
+    world::{Neighbours, World},
     *,
 };
 use glam::{Vec2, Vec3};
@@ -8,7 +10,8 @@ use rayon::prelude::*;
 
 #[derive(Clone, Copy, Default)]
 struct Pixel {
-    chart: (usize, usize),
+    chart: u32,
+    pair: usize,
     n: Vec3,
     ao: f32,
     curvature: f32,
@@ -37,37 +40,6 @@ impl Coverage {
             && self.wrong_hits == 0
             && self.backfaces == 0
             && self.missing_exits == 0
-    }
-}
-pub struct Image {
-    pixels: Vec<Pixel>,
-    pub coverage: Coverage,
-}
-impl Image {
-    pub fn pack(&self, layout: &Layout) -> Vec<u8> {
-        let mut data = Vec::with_capacity(self.pixels.len() * layout.channels.len());
-        for p in &self.pixels {
-            for c in &layout.channels {
-                let value = match c {
-                    Channel::Constant(v) => *v as f32,
-                    Channel::Plain(s) | Channel::Modified { source: s, .. } => match s {
-                        Source::R => p.n.x,
-                        Source::G => p.n.y,
-                        Source::B => p.n.z,
-                        Source::Ao => p.ao,
-                        Source::Curvature => p.curvature,
-                        Source::Thickness => p.thickness,
-                    },
-                };
-                let b = (value.clamp(0., 1.) * 255.).round() as u8;
-                data.push(if matches!(c, Channel::Modified { invert: true, .. }) {
-                    255 - b
-                } else {
-                    b
-                })
-            }
-        }
-        data
     }
 }
 // Quantize the vector jointly. Select the closest direction among nearby
@@ -124,14 +96,30 @@ fn directions(p: &Params) -> Vec<Vec3> {
         .collect()
 }
 fn ao(
-    trees: &[Tree],
+    ctx: &Context,
+    pair: usize,
     h: Hit,
-    dirs: &[Vec3],
-    max: f32,
+    near: &mut Neighbours,
     sub: usize,
-    stride: usize,
     rotation: usize,
 ) -> f32 {
+    let max = ctx.params.ao_distance_m.unwrap();
+    let stride = ctx.params.samples_per_axis.pow(2) as usize;
+    let dirs = &ctx.dirs;
+    let trees = &ctx.world.trees;
+    let candidates = near.query(ctx.world, h.point, max);
+    let single = (candidates == [pair]).then(|| trees[pair].local_cone(h));
+    let fraction = match single {
+        Some(cone) => cone.occluding_fraction(h.normal),
+        None => candidates
+            .iter()
+            .map(|&i| trees[i].cone().occluding_fraction(h.normal))
+            .fold(0., f32::max),
+    };
+    let count = ((dirs.len() as f32 * fraction).ceil() as usize).min(dirs.len());
+    if count <= sub {
+        return 1.;
+    }
     let (u, v) = h.normal.any_orthonormal_pair();
     let (u, v) = match rotation {
         0 => (u, v),
@@ -140,20 +128,23 @@ fn ao(
         _ => (-v, u),
     };
     let mut sum = 0.;
-    let fraction = trees
-        .iter()
-        .map(|t| t.occluding_fraction(h.normal))
-        .fold(0., f32::max);
-    let count = ((dirs.len() as f32 * fraction).ceil() as usize).min(dirs.len());
+    if let Some(cone) = single {
+        let tree = &trees[pair];
+        for &local in dirs[..count].iter().skip(sub).step_by(stride) {
+            let d = u * local.x + v * local.y + h.normal * local.z;
+            if !cone.clear(d) {
+                sum += max - tree.distance(h.point, d, BIAS, max);
+            }
+        }
+        return 1. - sum / ((max - BIAS) * (dirs.len() / stride) as f32);
+    }
     for &local in dirs[..count].iter().skip(sub).step_by(stride) {
         let d = u * local.x + v * local.y + h.normal * local.z;
         let mut nearest = max;
-        for tree in trees {
-            if tree.visible_direction(d) {
-                continue;
-            }
-            if let Some(o) = tree.trace(h.point, d, BIAS, nearest, Mode::Secondary) {
-                nearest = o.distance
+        for &i in candidates {
+            let tree = &trees[i];
+            if !tree.cone().clear(d) {
+                nearest = tree.distance(h.point, d, BIAS, nearest);
             }
         }
         sum += max - nearest;
@@ -171,15 +162,38 @@ fn curvature(tree: &Tree, h: Hit, r: f32) -> f32 {
     }
     0.5 + sum * 0.125
 }
-struct RasterFace {
-    face: Face,
+struct RasterFace<'a> {
+    face: &'a Face,
+    chart: u32,
+    bounds: [usize; 4],
     pair: usize,
     origin: Vec2,
     du: Vec2,
     dv: Vec2,
 }
+impl RasterFace<'_> {
+    // Bound the same three barycentric tests used by the rasterizer over
+    // an entire tile. Leave extra slack for single-precision edge roundoff.
+    fn intersects_tile(&self, tx: usize, ty: usize, height: usize) -> bool {
+        let from =
+            Vec2::new((tx * TILE) as f32, height as f32 - ((ty + 1) * TILE) as f32) - self.origin;
+        let to = from + Vec2::splat(TILE as f32);
+        let range = |d: Vec2| {
+            let a = d * from;
+            let b = d * to;
+            let slack = (a.abs() + b.abs()).element_sum() * 2e-6 + 1e-5;
+            (
+                a.min(b).element_sum() - slack,
+                a.max(b).element_sum() + slack,
+            )
+        };
+        let (u0, u1) = range(self.du);
+        let (v0, v1) = range(self.dv);
+        u1 >= 0. && v1 >= 0. && u0 + v0 <= 1.
+    }
+}
 struct Context<'a> {
-    trees: &'a [Tree<'a>],
+    world: &'a World<'a>,
     params: &'a Params,
     dirs: Vec<Vec3>,
     normal: bool,
@@ -187,8 +201,16 @@ struct Context<'a> {
     thickness: bool,
 }
 impl Context<'_> {
-    fn shade(&self, pixel: &mut Pixel, r: &RasterFace, b: Vec2, sub: usize, rotation: usize) {
-        let f = &r.face;
+    fn shade(
+        &self,
+        pixel: &mut Pixel,
+        r: &RasterFace,
+        b: Vec2,
+        sub: usize,
+        rotation: usize,
+        near: &mut Neighbours,
+    ) {
+        let f = r.face;
         let p = self.params;
         let pos = interpolate(f.p, b);
         let n = interpolate(f.n, b).normalize();
@@ -200,10 +222,12 @@ impl Context<'_> {
             (pos + n * p.front_m, -n, p.front_m + p.rear_m)
         };
         pixel.covered += 1;
-        pixel.chart = (r.pair, f.group);
-        let tree = &self.trees[r.pair];
+        pixel.chart = r.chart;
+        pixel.pair = r.pair;
+        let tree = &self.world.trees[r.pair];
         let Some(h) = tree.trace(start, d, 0., len, Mode::Primary) else {
             if self
+                .world
                 .trees
                 .iter()
                 .enumerate()
@@ -226,15 +250,7 @@ impl Context<'_> {
             pixel.n += Vec3::new(t.dot(h.normal), bitangent.dot(h.normal), n.dot(h.normal));
         }
         if !self.dirs.is_empty() {
-            pixel.ao += ao(
-                self.trees,
-                h,
-                &self.dirs,
-                p.ao_distance_m.unwrap(),
-                sub,
-                p.samples_per_axis.pow(2) as usize,
-                rotation,
-            );
+            pixel.ao += ao(self, r.pair, h, near, sub, rotation);
         }
         if self.curvature {
             pixel.curvature += curvature(tree, h, p.curvature_radius_m.unwrap())
@@ -247,158 +263,69 @@ impl Context<'_> {
         }
     }
 }
-// Interleave four rotations so adjacent pixels cover different azimuths.
-// Combine only samples from the same surface within a narrow AO range.
-fn filter_ao(pixels: &mut [Pixel], w: usize, h: usize, rays: u32) {
-    if rays < 8 {
-        return;
-    }
-    let scale = (64. / rays as f32).sqrt().min(2.) * 0.012;
-    let values: Vec<_> = pixels
-        .par_iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if p.covered == 0 {
-                return 0.;
-            }
-            let (x, y) = (i % w, i / w);
-            let mut sum = 0.;
-            let mut weight = 0.;
-            for v in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for u in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                    let q = &pixels[v * w + u];
-                    if q.covered == 0 || p.chart != q.chart {
-                        continue;
-                    }
-                    let d = (p.ao - q.ao) / scale;
-                    let k = if u == x && y == v {
-                        3.
-                    } else if u == x || v == y {
-                        1.5
-                    } else {
-                        1.
-                    };
-                    let a = k / (1. + d * d);
-                    sum += a * q.ao;
-                    weight += a;
-                }
-            }
-            sum / weight
-        })
-        .collect();
-    for (p, value) in pixels.iter_mut().zip(values) {
-        p.ao = value
+
+// Bands bound the lifetime of full-precision AO and chart IDs. Smaller tiles
+// within each band are independent work units, even for a single large chart.
+const TILE: usize = 16;
+const BAND: usize = 256;
+
+#[derive(Clone, Copy, Default)]
+struct AoSample {
+    value: f32,
+    chart: u32,
+}
+
+struct Tile<'a> {
+    x: usize,
+    y: usize,
+    rows: [&'a mut [u8]; TILE],
+    samples: [&'a mut [AoSample]; TILE],
+    faces: &'a [usize],
+}
+
+impl Coverage {
+    fn add(&mut self, partial: Self) {
+        self.covered_pixels += partial.covered_pixels;
+        self.covered_samples += partial.covered_samples;
+        self.misses += partial.misses;
+        self.wrong_hits += partial.wrong_hits;
+        self.backfaces += partial.backfaces;
+        self.missing_exits += partial.missing_exits;
     }
 }
-fn dilate(px: &mut [Pixel], w: usize, h: usize, r: usize) {
-    if r == 0 {
-        return;
-    }
-    // Only boundary texels can win the Euclidean nearest-source search.
-    let mut distances = vec![u32::MAX; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            if px[i].covered == 0 {
-                continue;
+
+impl Context<'_> {
+    fn tile(
+        &self,
+        tile: &mut Tile<'_>,
+        raster: &[RasterFace],
+        fmt: Format,
+        seen: &[AtomicBool],
+        cancel: &AtomicBool,
+    ) -> Result<Coverage> {
+        let s = self.params.samples_per_axis as usize;
+        let h = self.params.resolution_px[1] as usize;
+        let mut counts = Coverage::default();
+        let mut near = Neighbours::default();
+        for (dy, row) in tile.rows.iter_mut().enumerate() {
+            if row.is_empty() {
+                break;
             }
-            if (x == 0 || px[i - 1].covered > 0)
-                && (x + 1 == w || px[i + 1].covered > 0)
-                && (y == 0 || px[i - w].covered > 0)
-                && (y + 1 == h || px[i + w].covered > 0)
-            {
-                continue;
-            }
-            for v in y.saturating_sub(r)..=(y + r).min(h - 1) {
-                for u in x.saturating_sub(r)..=(x + r).min(w - 1) {
-                    let j = v * w + u;
-                    let d = (x.abs_diff(u).pow(2) + y.abs_diff(v).pow(2)) as u32;
-                    if d <= (r * r) as u32 && px[j].covered == 0 && d < distances[j] {
-                        px[j] = Pixel {
-                            covered: 0,
-                            ..px[i]
-                        };
-                        distances[j] = d;
-                    }
-                }
-            }
-        }
-    }
-}
-pub fn build(scene: &Scene) -> Vec<Tree<'_>> {
-    scene.high.par_iter().map(Tree::new).collect()
-}
-pub fn render(
-    faces: &[(usize, Face)],
-    trees: &[Tree],
-    params: &Params,
-    cancel: &AtomicBool,
-) -> Result<Image> {
-    let ctx = Context {
-        trees,
-        params,
-        dirs: directions(params),
-        normal: params.maps.contains(&Map::NormalTs),
-        curvature: params.maps.contains(&Map::Curvature),
-        thickness: params.maps.contains(&Map::Thickness),
-    };
-    let [w, h] = params.resolution_px.map(|v| v as usize);
-    let mut raster = Vec::new();
-    let mut rows = vec![vec![]; h];
-    for (pair, _) in trees.iter().enumerate() {
-        let mut m = Mesh {
-            faces: faces
-                .iter()
-                .filter(|(id, _)| *id == pair)
-                .map(|(_, f)| *f)
-                .collect(),
-            vertices: 0,
-        };
-        if m.faces.is_empty() {
-            continue;
-        }
-        if ctx.normal {
-            bevy_mikktspace::generate_tangents(&mut m)
-                .map_err(|_| reject("TANGENTS", "MikkTSpace failed"))?;
-            if m.faces
-                .iter()
-                .flat_map(|f| f.tangent)
-                .any(|t| !t.is_finite() || t.w.abs() != 1.)
-            {
-                return Err(reject("TANGENTS", "Undefined MikkTSpace tangent"));
-            }
-        }
-        for face in m.faces {
-            let [a, b, c] = face.uv.map(|v| v * Vec2::new(w as f32, h as f32));
-            let det = (b - a).perp_dot(c - a);
-            let min = a.min(b).min(c);
-            let max = a.max(b).max(c);
-            for row in &mut rows[min.y as usize..max.y.ceil() as usize] {
-                row.push((min.x as usize, max.x.ceil() as usize, raster.len()));
-            }
-            raster.push(RasterFace {
-                face,
-                pair,
-                origin: a,
-                du: -(c - a).perp() / det,
-                dv: (b - a).perp() / det,
-            });
-        }
-    }
-    let mut pixels = vec![Pixel::default(); w * h];
-    let s = params.samples_per_axis as usize;
-    pixels
-        .par_chunks_mut(w)
-        .enumerate()
-        .try_for_each(|(y, row)| -> Result<()> {
             cancelled(cancel)?;
-            let mut masks = vec![0u64; w];
-            for &(left, right, j) in &rows[h - 1 - y] {
+            let y = tile.y + dy;
+            let mut pixels = [Pixel::default(); TILE];
+            let mut masks = [0u64; TILE];
+            for &j in tile.faces {
                 let r = &raster[j];
-                for x in left..right {
+                let [left, top, right, bottom] = r.bounds;
+                if y < top || y >= bottom {
+                    continue;
+                }
+                for x in left.max(tile.x)..right.min(tile.x + TILE) {
+                    let i = x - tile.x;
                     for k in 0..s * s {
                         let bit = 1u64 << k;
-                        if masks[x] & bit != 0 {
+                        if masks[i] & bit != 0 {
                             continue;
                         }
                         let q = Vec2::new(x as f32, (h - 1 - y) as f32)
@@ -406,56 +333,285 @@ pub fn render(
                             - r.origin;
                         let b = Vec2::new(q.dot(r.du), q.dot(r.dv));
                         if b.min_element() >= -1e-7 && b.x + b.y <= 1.0000001 {
-                            masks[x] |= bit;
-                            ctx.shade(&mut row[x], r, b, k, (x % 2) + 2 * (y % 2));
+                            masks[i] |= bit;
+                            self.shade(&mut pixels[i], r, b, k, (x % 2) + 2 * (y % 2), &mut near);
                         }
                     }
                 }
             }
-            for p in row {
+            for (dx, (dst, p)) in row.chunks_exact_mut(fmt.stride).zip(pixels).enumerate() {
                 if p.covered == 0 {
                     continue;
                 }
+                dst[0] = 1;
+                counts.covered_pixels += 1;
+                counts.covered_samples += p.covered as u64;
+                counts.misses += p.miss as u64;
+                counts.wrong_hits += p.wrong as u64;
+                counts.backfaces += p.back as u64;
+                counts.missing_exits += p.missing_exit as u64;
+                if !seen[p.pair].load(Ordering::Relaxed) {
+                    seen[p.pair].store(true, Ordering::Relaxed);
+                }
                 let n = p.covered as f32;
-                p.ao /= n;
-                p.curvature /= n;
-                p.thickness /= n;
-                if ctx.normal {
+                if self.normal {
                     let mut v = p.n.normalize_or_zero();
                     if v == Vec3::ZERO && p.miss + p.wrong + p.back == 0 {
                         return Err(reject("NORMAL", "Undefined filtered normal"));
                     }
-                    if params.normal_y == "-Y" {
-                        v.y = -v.y
+                    if self.params.normal_y == "-Y" {
+                        v.y = -v.y;
                     }
-                    p.n = encode(v);
+                    let v = if fmt.step == 1 {
+                        encode(v)
+                    } else {
+                        v * 0.5 + Vec3::splat(0.5)
+                    };
+                    for (i, c) in v.to_array().into_iter().enumerate() {
+                        fmt.write(dst, fmt.normal + i * fmt.step, c);
+                    }
+                }
+                if fmt.ao != 0 {
+                    if tile.samples[dy].is_empty() {
+                        fmt.write(dst, fmt.ao, p.ao / n);
+                    } else {
+                        tile.samples[dy][dx] = AoSample {
+                            value: p.ao / n,
+                            chart: p.chart,
+                        };
+                    }
+                }
+                if self.curvature {
+                    fmt.write(dst, fmt.curvature, p.curvature / n);
+                }
+                if self.thickness {
+                    fmt.write(dst, fmt.thickness, p.thickness / n);
                 }
             }
-            Ok(())
-        })?;
-    let mut coverage = Coverage::default();
-    let mut seen = vec![false; trees.len()];
-    for p in &pixels {
-        if p.covered == 0 {
-            coverage.uncovered_pixels += 1
-        } else {
-            coverage.covered_pixels += 1;
-            seen[p.chart.0] = true
         }
-        coverage.covered_samples += p.covered as u64;
-        coverage.misses += p.miss as u64;
-        coverage.wrong_hits += p.wrong as u64;
-        coverage.backfaces += p.back as u64;
-        coverage.missing_exits += p.missing_exit as u64;
+        Ok(counts)
     }
-    if faces.iter().any(|(id, _)| !seen[*id]) {
+}
+
+// Keep the original summation order, including at tile and band boundaries.
+// Uncovered pixels and the one-pixel halo have chart zero.
+fn filter_ao(
+    image: &mut Image,
+    raw: &[AoSample],
+    start: usize,
+    stop: usize,
+    first: usize,
+    rays: u32,
+) {
+    let fmt = image.format;
+    let pitch = image.width + 2;
+    let stride = image.width * fmt.stride;
+    let scale = (64. / rays as f32).sqrt().min(2.) * 0.012;
+    image.data[start * stride..stop * stride]
+        .par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(dy, row)| {
+            let y = dy + first;
+            for (x, dst) in row.chunks_exact_mut(fmt.stride).enumerate() {
+                let p = raw[y * pitch + x + 1];
+                if p.chart == 0 {
+                    continue;
+                }
+                let mut sum = 0.;
+                let mut weight = 0.;
+                for v in y - 1..=y + 1 {
+                    for u in x..=x + 2 {
+                        let q = raw[v * pitch + u];
+                        if p.chart != q.chart {
+                            continue;
+                        }
+                        let d = (p.value - q.value) / scale;
+                        let k = if u == x + 1 && y == v {
+                            3.
+                        } else if u == x + 1 || v == y {
+                            1.5
+                        } else {
+                            1.
+                        };
+                        let a = k / (1. + d * d);
+                        sum += a * q.value;
+                        weight += a;
+                    }
+                }
+                fmt.write(dst, fmt.ao, sum / weight);
+            }
+        });
+}
+
+pub fn render(
+    faces: &mut [(usize, Face)],
+    world: &World,
+    params: &Params,
+    cancel: &AtomicBool,
+) -> Result<Image> {
+    let ctx = Context {
+        world,
+        params,
+        dirs: directions(params),
+        normal: params.maps.contains(&Map::NormalTs),
+        curvature: params.maps.contains(&Map::Curvature),
+        thickness: params.maps.contains(&Map::Thickness),
+    };
+    let [w, h] = params.resolution_px.map(|v| v as usize);
+    let columns = w.div_ceil(TILE);
+    let mut raster = Vec::with_capacity(faces.len());
+
+    for part in faces.chunk_by_mut(|a, b| a.0 == b.0) {
+        cancelled(cancel)?;
+        let pair = part[0].0;
+        let chart_base = raster.len() + 1;
+        let mut m = Mesh { faces: part };
+        if ctx.normal {
+            bevy_mikktspace::generate_tangents(&mut m)
+                .map_err(|_| reject("TANGENTS", "MikkTSpace failed"))?;
+            if m.faces
+                .iter()
+                .flat_map(|(_, f)| f.tangent)
+                .any(|t| !t.is_finite() || t.w.abs() != 1.)
+            {
+                return Err(reject("TANGENTS", "Undefined MikkTSpace tangent"));
+            }
+        }
+        for (_, face) in m.faces {
+            let [a, b, c] = face.uv.map(|v| v * Vec2::new(w as f32, h as f32));
+            let det = (b - a).perp_dot(c - a);
+            let min = a.min(b).min(c);
+            let max = a.max(b).max(c);
+            let bounds = [
+                min.x as usize,
+                h - max.y.ceil() as usize,
+                max.x.ceil() as usize,
+                h - min.y as usize,
+            ];
+
+            raster.push(RasterFace {
+                face,
+                pair,
+                origin: a,
+                du: -(c - a).perp() / det,
+                dv: (b - a).perp() / det,
+                bounds,
+                chart: u32::try_from(chart_base + face.group)
+                    .map_err(|_| invalid("INVALID_ASSET", "Too many Low faces"))?,
+            });
+        }
+    }
+    let fmt = Format::new(params);
+    let stride = fmt.stride * w;
+    let mut image = Image {
+        data: vec![0; stride * h],
+        width: w,
+        height: h,
+        format: fmt,
+        coverage: Coverage::default(),
+    };
+    let seen: Vec<_> = (0..world.trees.len())
+        .map(|_| AtomicBool::new(false))
+        .collect();
+    let rays = params.ao_rays.unwrap_or(0);
+    let filter = fmt.ao != 0 && rays >= 8;
+    let pitch = w + 2;
+    let mut ao = if filter {
+        vec![AoSample::default(); (BAND.min(h) + 3) * pitch]
+    } else {
+        vec![]
+    };
+
+    for y0 in (0..h).step_by(BAND) {
+        cancelled(cancel)?;
+        let end = (y0 + BAND).min(h);
+        let rows = end - y0;
+        let mut bins = vec![vec![]; rows.div_ceil(TILE) * columns];
+        for (id, r) in raster.iter().enumerate() {
+            let [left, top, right, bottom] = r.bounds;
+            if bottom <= y0 || top >= end {
+                continue;
+            }
+            for ty in top.max(y0) / TILE..bottom.min(end).div_ceil(TILE) {
+                for tx in left / TILE..right.div_ceil(TILE) {
+                    if r.intersects_tile(tx, ty, h) {
+                        bins[(ty - y0 / TILE) * columns + tx].push(id);
+                    }
+                }
+            }
+        }
+        let mut tiles: Vec<_> = bins
+            .iter()
+            .enumerate()
+            .map(|(i, faces)| Tile {
+                x: i % columns * TILE,
+                y: y0 + i / columns * TILE,
+                rows: Default::default(),
+                samples: Default::default(),
+                faces,
+            })
+            .collect();
+        // Split the destination into disjoint spans, without copying pixel buffers.
+        for (dy, row) in image.data[y0 * stride..end * stride]
+            .chunks_exact_mut(stride)
+            .enumerate()
+        {
+            let line = &mut tiles[dy / TILE * columns..][..columns];
+            for (t, out) in line.iter_mut().zip(row.chunks_mut(fmt.stride * TILE)) {
+                if !t.faces.is_empty() {
+                    t.rows[dy % TILE] = out;
+                }
+            }
+        }
+        if filter {
+            ao[2 * pitch..(rows + 3) * pitch].fill(AoSample::default());
+            for (dy, row) in ao[2 * pitch..(rows + 2) * pitch]
+                .chunks_exact_mut(pitch)
+                .enumerate()
+            {
+                let line = &mut tiles[dy / TILE * columns..][..columns];
+                for (t, out) in line.iter_mut().zip(row[1..=w].chunks_mut(TILE)) {
+                    if !t.faces.is_empty() {
+                        t.samples[dy % TILE] = out;
+                    }
+                }
+            }
+        }
+        let partial = tiles
+            .par_iter_mut()
+            .filter(|t| !t.faces.is_empty())
+            .map(|t| ctx.tile(t, &raster, fmt, &seen, cancel))
+            .try_reduce(Coverage::default, |mut a, b| {
+                a.add(b);
+                Ok(a)
+            })?;
+        image.coverage.add(partial);
+        if filter {
+            // Defer the last row until its lower neighbour is available.
+            let from = y0.saturating_sub(1);
+            let stop = if end == h { end } else { end - 1 };
+            filter_ao(
+                &mut image,
+                &ao,
+                from,
+                stop,
+                if y0 == 0 { 2 } else { 1 },
+                rays,
+            );
+            if end < h {
+                ao.copy_within(rows * pitch..(rows + 2) * pitch, 0);
+            }
+        }
+    }
+    if faces
+        .iter()
+        .any(|(id, _)| !seen[*id].load(Ordering::Relaxed))
+    {
         return Err(reject("NO_SAMPLES", "A pair covers no texel samples"));
     }
-    if coverage.passed() {
-        if !ctx.dirs.is_empty() {
-            filter_ao(&mut pixels, w, h, params.ao_rays.unwrap())
-        }
-        dilate(&mut pixels, w, h, params.padding_px as usize)
+    image.coverage.uncovered_pixels = (w * h) as u64 - image.coverage.covered_pixels;
+    if image.coverage.passed() {
+        image.dilate(params.padding_px as usize, cancel)?;
     }
-    Ok(Image { pixels, coverage })
+    Ok(image)
 }

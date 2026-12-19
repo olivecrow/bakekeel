@@ -54,18 +54,37 @@ A second form consumes PolyKeel BakeHandoff v1 directly. Keep its files in place
 ]}
 ```
 
+## PNG precision
+
+Set `params.bit_depth` to the integer `8` (default) or `16`. One setting applies to all files, including grayscale and packed channels. The released v0.1.0-beta.1 package supports 8-bit only. Check for `linear_png16` in `describe --json` before requesting 16-bit.
+
+Both paths filter in floating point. The 8-bit encoder searches nearby RGB triples for the closest normal direction. The 16-bit encoder rounds each normalized component directly to UNORM16. Scalar inversion complements the stored code. Disable sRGB conversion for data maps. Check that the importer preserves the chosen precision.
+
+From a source checkout after a release build, run this PowerShell example once with a fresh destination. The input path is relative to the current directory because the job uses stdin.
+
+```powershell
+$job = Get-Content -Raw examples/job.json | ConvertFrom-Json
+$job.params | Add-Member -NotePropertyName bit_depth -NotePropertyValue 16
+$job.inputs.asset = "examples/bake_input.json"
+$job.output_dir = "out/slab-16"
+$job | ConvertTo-Json -Depth 10 | .\target\release\bakekeel.exe run --request - --json
+'{"interface_version":1,"request_id":"verify","inputs":{"result":"out/slab-16/keel_result.json"},"params":{}}' | .\target\release\bakekeel.exe check --request - --json
+```
+
+The native manifest stores the effective depth in `params.bit_depth`. A missing depth in an older manifest means 8. Both result checks compare the recorded depth with each PNG header.
+
 ## Maps
 
 Start with [job.json](../examples/job.json). Use positive meter distances for the selected maps. Omit unused map settings. The Low UV raster uses a regular subpixel grid. Matching High geometry receives primary rays from the front offset or interpolated cage through the Low plus rear distance.
 
 | Source | Meaning |
 | --- | --- |
-| `normal_ts.r`, `.g`, `.b` | MikkTSpace, mirrored sign, vector average, renormalization and nearest-direction RGB8 encoding. Choose `normal_y` once. Normalize decoded RGB in the shader. |
+| `normal_ts.r`, `.g`, `.b` | MikkTSpace, mirrored sign, vector averaging and renormalization. Choose `normal_y` once. Normalize decoded RGB in the shader. |
 | `ao` | White when open. Cosine hemisphere, 10 µm minimum, linear falloff to `ao_distance_m`, all High meshes, backfaces ignored. Directions interleave by pixel and sample. A narrow 3×3 range filter stays inside the chart at 8 or more rays. |
 | `curvature` | Four finite differences of surface normals at `curvature_radius_m`. Flat is 0.5, convex is brighter. Unsupported offsets contribute zero. |
 | `thickness` | Inward distance along the High shading normal to the exit of the same oriented closed High component. Divide by `thickness_range_m` and clamp. |
 
-Choose 1, 3 or 4 channels per file. Use scalar sources, encoded components, 0, 1 or `{"source":"ao","invert":true}`. Each selected map must appear. Set IDs and PNG basenames use portable ASCII letters, digits, periods, hyphens and underscores. Names are case-insensitively unique per set. Images are linear UNORM8 with the top row at V=1. Dilation uses the nearest covered texel in a pixel-radius disk.
+Choose 1, 3 or 4 channels per file. Use scalar sources, encoded components, 0, 1 or `{"source":"ao","invert":true}`. Each selected map must appear. Set IDs and PNG basenames use portable ASCII letters, digits, periods, hyphens and underscores. Names are case-insensitively unique per set. Images are linear UNORM8 or UNORM16 with the top row at V=1. Dilation uses the nearest covered texel in a pixel-radius disk.
 
 To create an inverted AO channel next to thickness and a constant, select `ao` and `thickness` with their required settings and add this `outputs` array to `params`.
 
@@ -75,7 +94,7 @@ To create an inverted AO channel next to thickness and a constant, select `ao` a
 
 ## Results and recovery
 
-Choose a new directory on the source volume. BakeKeel verifies staged PNGs and input digests, writes the two manifests and publishes the directory in one rename. A rejected projection leaves no published destination. Each run recomputes all selected maps. Use `RAYON_NUM_THREADS` to limit CPU workers.
+Choose a new directory on the source volume. BakeKeel verifies staged PNGs and input digests, writes the two manifests and publishes the directory in one rename. A rejected projection leaves no published destination. Each run recomputes all selected maps. Use `RAYON_NUM_THREADS` to limit CPU workers. Sets run one at a time. Tiled execution still evaluates the full job. See [performance and memory](performance.md).
 
 - `keel_result.json` records completion, the job ID and the complete artifact list with relative paths, sizes and SHA-256 digests. Standard output lists up to two files and this manifest. Plan path lists show up to 16 entries each, with totals when truncated.
 - `bake_result.json` records input digests, effective settings, per-set coverage, timings and channel layouts. [verify.json](../examples/verify.json) checks this format. Set `inputs.result` to `out/slab-1/keel_result.json` to check the common completion record as well. Keep the original sources available. A result check does not retrace rays.
@@ -95,4 +114,4 @@ Each JSON invocation returns one object and a newline. `request_id` correlates r
 
 ## Rust
 
-Call `bakekeel::job(op, bytes, base, cancel)` with an operation name, UTF-8 request bytes, a base directory and an `&AtomicBool`. It returns the exit code and JSON response. Use a fresh flag per call and set it to true to request cancellation. No editor, GPU, network connection or external service is needed.
+Call `bakekeel::job(op, bytes, base, cancel)` with an operation name, UTF-8 request bytes, a base directory and an `&AtomicBool`. It returns the exit code and JSON response. Rust callers constructing `Params` directly must supply `bit_depth` as `8` or `16`. Use a fresh flag per call and set it to true to request cancellation. No editor, GPU, network connection or external service is needed.
