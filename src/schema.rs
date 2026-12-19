@@ -86,13 +86,19 @@ pub fn describe(op: &str) -> Value {
     properties["bit_depth"] = json!({"type":"integer","enum":[8,16]});
     properties["truncated"] = json!({"type":"boolean"});
     if op != "plan" {
+        properties["gpu_api"] = json!({"enum":["d3d12_dxr","d3d11"],
+            "description":"Actual GPU path. DXR traces AO only. Omitted for previews, CPU and legacy records."});
+        properties["gpu_fallback"] = json!({"enum":["dxr_unavailable","dxr_init_failed","dxr_not_built"],
+            "description":"Why a GPU job with AO used D3D11."});
         properties["coverage"] = json!({"type":"object","maxProperties":2,"additionalProperties":schema_for!(Coverage),
                 "description":"Up to two evaluated sets. Detailed manifests retain all sets."});
         properties["coverage_sets_total"] = json!({"type":"integer","minimum":3});
         properties["coverage_totals"] = json!(schema_for!(Coverage));
         result["dependentRequired"] = json!({
             "coverage_totals":["coverage_sets_total","coverage","truncated"],
-            "coverage_sets_total":["coverage_totals"]
+            "coverage_sets_total":["coverage_totals"],
+            "gpu_api":["gpu_device","backend"],
+            "gpu_fallback":["gpu_api"]
         });
         result["anyOf"]
             .as_array_mut()

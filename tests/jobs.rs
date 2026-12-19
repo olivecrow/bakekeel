@@ -581,12 +581,31 @@ fn backend_contract_and_previews() {
         info["features"].as_array().unwrap().contains(&json!("gpu")),
         cfg!(bake_gpu)
     );
+    let advertised = info["features"].as_array().unwrap();
+    assert_eq!(advertised.contains(&json!("dxr")), cfg!(bake_dxr));
+    let apis = &info["platform"]["gpu_apis"];
+    if cfg!(bake_dxr) {
+        assert_eq!(apis, &json!(["d3d12_dxr", "d3d11"]));
+    } else if cfg!(bake_gpu) {
+        assert_eq!(apis, &json!(["d3d11"]));
+    } else {
+        assert!(apis.is_null());
+    }
+    assert_eq!(info["platform"]["gpu_api"], apis[0]);
     assert_eq!(cli(&d, "plan", &q, 0)["result"]["backend"], "cpu");
     for op in ["plan", "run", "check"] {
         let schema = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
         let defs = &schema["request_schema"]["$defs"];
         assert_eq!(defs["Backend"]["enum"], json!(["cpu", "gpu"]));
         assert_eq!(defs["Params"]["properties"]["backend"]["default"], "cpu");
+        let props = &schema["result_schema"]["properties"];
+        if op != "plan" {
+            assert_eq!(props["gpu_api"]["enum"], json!(["d3d12_dxr", "d3d11"]));
+            assert_eq!(
+                props["gpu_fallback"]["enum"],
+                json!(["dxr_unavailable", "dxr_init_failed", "dxr_not_built"])
+            );
+        }
     }
     for value in [json!("auto"), json!(false), json!(null), json!("cuda")] {
         q["params"]["backend"] = value;
@@ -597,7 +616,11 @@ fn backend_contract_and_previews() {
         assert_eq!(cli(&d, op, &q, 0)["result"]["backend"], "gpu");
     }
     q["dry_run"] = json!(true);
-    assert_eq!(cli(&d, "run", &q, 0)["result"]["backend"], "gpu");
+    let preview = cli(&d, "run", &q, 0);
+    assert_eq!(preview["result"]["backend"], "gpu");
+    for field in ["gpu_api", "gpu_fallback", "gpu_device"] {
+        assert!(preview["result"].get(field).is_none());
+    }
     #[cfg(not(bake_gpu))]
     {
         q["dry_run"] = json!(false);
@@ -622,6 +645,15 @@ fn backend_manifest_integrity() {
     );
     let native = d.path().join("out/bake_result.json");
     let mut m: Value = serde_json::from_slice(&fs::read(&native).unwrap()).unwrap();
+    for api in ["unknown", "d3d12_dxr", "d3d11"] {
+        m["gpu_api"] = json!(api);
+        fs::write(&native, m.to_string()).unwrap();
+        assert_eq!(
+            cli(&d, "check", &verify("out"), 3)["diagnostics"][0]["code"],
+            "INVALID_RESULT"
+        );
+    }
+    m.as_object_mut().unwrap().remove("gpu_api");
     m["params"]["backend"] = json!("gpu");
     fs::write(&native, m.to_string()).unwrap();
     assert_eq!(
@@ -637,6 +669,7 @@ fn hardware_matches_cpu_across_jobs() {
     let (d, mut a, mut q) = setup();
     let mut baker = bakekeel::Baker::default();
     let flag = AtomicBool::new(false);
+    let mut previous_api = Value::Null;
     let mut compare = |q: &mut Value, label: &str| {
         let cpu = format!("cpu-{label}");
         let gpu = format!("gpu-{label}");
@@ -658,12 +691,40 @@ fn hardware_matches_cpu_across_jobs() {
         let m = get(&gpu);
         assert_eq!(m["outputs"], get(&cpu)["outputs"], "{label}");
         assert_eq!(m["gpu_device"], *name);
-        assert_eq!(m["timings_ms"]["gpu_init"].is_number(), label == "first");
+        let api = &r["result"]["gpu_api"];
+        let reason = &r["result"]["gpu_fallback"];
+        assert_eq!(&m["gpu_api"], api);
+        assert_eq!(&m["gpu_fallback"], reason);
+        let ao = q["params"]["maps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ao"));
+        if !ao {
+            assert_eq!(api, "d3d11");
+            assert!(reason.is_null());
+        } else if !cfg!(bake_dxr) {
+            assert_eq!(api, "d3d11");
+            assert_eq!(reason, "dxr_not_built");
+        } else if api == "d3d12_dxr" {
+            assert!(reason.is_null());
+        } else {
+            assert_eq!(api, "d3d11");
+            assert_eq!(reason, "dxr_unavailable");
+        }
+        // Only a change in the actual path should reopen the device here.
+        assert_eq!(
+            m["timings_ms"]["gpu_init"].is_number(),
+            *api != previous_api,
+            "{label}"
+        );
+        previous_api = api.clone();
         let mut check = verify(&gpu);
         for file in ["bake_result", "keel_result"] {
             check["inputs"]["result"] = json!(format!("{gpu}/{file}.json"));
             let report = cli(&d, "check", &check, 0);
             assert_eq!(report["result"]["gpu_device"], *name);
+            assert_eq!(report["result"]["gpu_api"], *api);
+            assert_eq!(report["result"]["gpu_fallback"], *reason);
         }
     };
     // Four maps, packed outputs, odd dimensions and a partial last band.
@@ -719,6 +780,9 @@ fn hardware_matches_cpu_across_jobs() {
     q["params"]["samples_per_axis"] = json!(1);
     q["params"]["resolution_px"] = json!([31, 2049]);
     compare(&mut q, "thin");
+    basic(&mut q, json!(["normal_ts", "ao"]));
+    q["params"]["ao_rays"] = json!(16);
+    compare(&mut q, "resume-ao");
 }
 
 #[cfg(bake_gpu)]
@@ -757,4 +821,121 @@ fn hardware_rejects_bad_projections_without_publication() {
             fs::write(d.path().join("partial.obj"), back).unwrap();
         }
     }
+}
+
+#[cfg(bake_gpu)]
+#[test]
+#[ignore = "requires hardware D3D11 or DXR"]
+fn gpu_full_16_bit_packed_job_across_sets() {
+    let (d, mut a, mut q) = setup();
+    let base = d.path();
+    let slab = a["pairs"][0].clone();
+    let mut lid = slab.clone();
+    lid["id"] = json!("lid");
+    lid["set"] = json!("roof");
+    lid["transform"] = json!([
+        [1, 0, 0, 0.05],
+        [0, -1, 0, 0.008],
+        [0, 0, 1, 0.05],
+        [0, 0, 0, 1]
+    ]);
+    let mut pairs = vec![slab.clone(), lid];
+    // Two more meshes share a third texture set, away from the occluder.
+    for (name, from, to, x) in [
+        ("left", "vt 0.875 ", "vt 0.4375 ", 0.3),
+        ("right", "vt 0.125 ", "vt 0.5625 ", 0.5),
+    ] {
+        let mut pair = slab.clone();
+        pair["id"] = json!(name);
+        pair["set"] = json!("trim");
+        pair["low"] = json!(format!("{name}.obj"));
+        pair["transform"] = json!([[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]);
+        fs::write(base.join(format!("{name}.obj")), LOW.replace(from, to)).unwrap();
+        pairs.push(pair);
+    }
+    a["pairs"] = json!(pairs);
+    asset(&d, &a);
+    q["params"]["bit_depth"] = json!(16);
+    q["params"]["resolution_px"] = json!([128, 128]);
+    q["params"]["outputs"].as_array_mut().unwrap().push(json!({
+        "file":"inverse.png","channels":[{"source":"ao","invert":true}]
+    }));
+    bake(&d, &mut q, "cpu");
+    q["params"]["backend"] = json!("gpu");
+    q["output_dir"] = json!("gpu");
+    let run = cli(&d, "run", &q, 0);
+    let r = &run["result"];
+    assert_eq!(r["pairs"], 4);
+    assert_eq!(r["sets"], 3);
+    assert_eq!(r["bit_depth"], 16);
+    assert_eq!(r["coverage_sets_total"], 3);
+    assert!(r["coverage"].get("trim").is_none());
+    assert_eq!(r["coverage_totals"]["covered_pixels"], 96 * (96 + 96 + 80));
+    let manifest = |file: &str| -> Value {
+        serde_json::from_slice(&fs::read(base.join(file)).unwrap()).unwrap()
+    };
+    let m = manifest("gpu/bake_result.json");
+    let cpu = manifest("cpu/bake_result.json");
+    assert_eq!(m["coverage"], cpu["coverage"]);
+    assert_eq!(m["outputs"], cpu["outputs"]);
+    assert_eq!(m["sets"]["trim"], json!(["left", "right"]));
+    assert_eq!(m["outputs"].as_array().unwrap().len(), 9);
+    let mut common = manifest("gpu/keel_result.json");
+    assert_eq!(common["result"]["coverage"], m["coverage"]);
+    for name in ["bake", "keel"] {
+        let mut check = verify("gpu");
+        check["inputs"]["result"] = json!(format!("gpu/{name}_result.json"));
+        let reply = cli(&d, "check", &check, 0);
+        assert_eq!(reply["result"]["files_checked"], 9);
+        assert_eq!(reply["result"]["gpu_api"], r["gpu_api"]);
+    }
+    let mut saw_fractional = false;
+    for set in ["metal", "roof", "trim"] {
+        let path = format!("gpu/{set}/mask.png");
+        assert_eq!(fs::read(base.join(&path)).unwrap()[24], 16);
+        let mask = read(&d, &path);
+        let inverse = read(&d, &format!("gpu/{set}/inverse.png"));
+        let code = |v: &[u8]| u16::from_be_bytes([v[0], v[1]]);
+        for (rgba, inv) in mask.chunks_exact(8).zip(inverse.chunks_exact(2)) {
+            let ao = code(rgba);
+            assert_eq!(!ao, code(inv));
+            saw_fractional |= ao % 257 != 0;
+        }
+        let at = |x: usize, y: usize| code(&mask[(y * 128 + x) * 8..]);
+        if set == "metal" {
+            assert!(at(96, 80) < 60000);
+        }
+        if set == "trim" {
+            assert_eq!((at(32, 64), at(96, 64)), (65535, 65535));
+        }
+    }
+    assert!(saw_fractional, "16-bit AO must not be expanded 8-bit codes");
+    // Integrity checks cover the actual device path as well as the textures.
+    let mut check = verify("gpu");
+    check["inputs"]["result"] = json!("gpu/keel_result.json");
+    common["result"]["gpu_api"] = json!(if r["gpu_api"] == "d3d11" {
+        "d3d12_dxr"
+    } else {
+        "d3d11"
+    });
+    fs::write(base.join("gpu/keel_result.json"), common.to_string()).unwrap();
+    assert_eq!(
+        cli(&d, "check", &check, 3)["diagnostics"][0]["code"],
+        "INVALID_RESULT"
+    );
+    let mut native = m;
+    native["gpu_api"] = json!("d3d12_dxr");
+    native["gpu_fallback"] = json!("dxr_unavailable");
+    fs::write(base.join("gpu/bake_result.json"), native.to_string()).unwrap();
+    assert_eq!(
+        cli(&d, "check", &verify("gpu"), 3)["diagnostics"][0]["code"],
+        "INVALID_RESULT"
+    );
+    // A legacy D3D11 record has only gpu_device.
+    for field in ["gpu_api", "gpu_fallback"] {
+        native.as_object_mut().unwrap().remove(field);
+    }
+    fs::write(base.join("gpu/bake_result.json"), native.to_string()).unwrap();
+    let old = cli(&d, "check", &verify("gpu"), 0);
+    assert!(old["result"].get("gpu_api").is_none());
 }

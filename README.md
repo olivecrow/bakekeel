@@ -4,7 +4,7 @@
 
 [Agent quick start](AGENT.md) · [Usage and formats](docs/usage.md) · [PolyKeel example](docs/polykeel.md) · [Verification](docs/verification.md)
 
-BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Choose tangent normals, ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set. The default is CPU. Windows source builds also offer [GPU acceleration](docs/usage.md#cpu-or-gpu).
+BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Choose tangent normals, ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set. The default is CPU. Windows source builds offer [GPU acceleration](docs/usage.md#cpu-or-gpu) with automatic DXR and Direct3D 11 selection.
 
 ## Bake the example
 
@@ -32,8 +32,12 @@ Use triangulated OBJ files and a unique, unstacked 0–1 UV layout per set. A Po
 
 ## Build from source
 
-Use Rust 1.94.1 or later and a native C toolchain. Run `cargo build --release --locked`. Substitute `.\target\release\bakekeel.exe` in the commands above. A native Windows build compiles and embeds the Direct3D 11 compute shader. Use `--no-default-features` for a CPU-only build.
+Development happens on `development`. Releases are built from `main` only.
 
-Set `params.bit_depth` to `16` for high precision. Set `params.backend` to `"gpu"` for hardware tracing. Small one-shot jobs can finish sooner on the CPU. See [CPU vs GPU](docs/gpu.md), [TextureCraft and Painter timings](docs/comparison.md) and [CPU optimizations](docs/performance.md).
+Use Rust 1.94.1 or later and a native C toolchain. Run `cargo build --release --locked`. Substitute `.\target\release\bakekeel.exe` in the commands above. Native Windows builds embed the Direct3D 11 shader. A recent Windows SDK with `dxc.exe` enables DXR in the same binary. See [build options and fallback](docs/usage.md#cpu-or-gpu).
+
+Try [three 16-bit texture sets](examples/job-gpu-sets.json) with `.\target\release\bakekeel.exe run --request examples/job-gpu-sets.json --json`. A GPU job with AO prefers DXR. It switches to Direct3D 11 if DXR is unavailable. Check `result.gpu_api` for the selected path. Small one-shot jobs can finish sooner on the CPU.
+
+[DXR measurements](docs/dxr.md) · [CPU vs Direct3D 11](docs/gpu.md) · [TextureCraft and Painter](docs/comparison.md) · [CPU optimizations](docs/performance.md)
 
 [MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

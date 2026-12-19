@@ -1,6 +1,6 @@
 # BakeKeel · agent quick start
 
-Run `.\bakekeel.exe describe --json` once per build. With `linear_png16`, set `params.bit_depth` to 8 (default) or 16. With the `gpu` feature, select `params.backend` as `cpu` (default) or `gpu`.
+Run `.\bakekeel.exe describe --json` once per build. With `linear_png16`, set `params.bit_depth` to 8 (default) or 16. With `gpu`, select `params.backend` as `cpu` (default) or `gpu`. GPU AO prefers DXR, then D3D11. Read `result.gpu_api`.
 
 In PowerShell at the package root run `.\bakekeel.exe plan --request examples/job.json --json`, then `.\bakekeel.exe run --request examples/job.json --json`. Use a fresh destination.
 

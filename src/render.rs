@@ -81,19 +81,18 @@ fn encode(n: Vec3) -> Vec3 {
 fn interpolate([a, b, c]: [Vec3; 3], uv: Vec2) -> Vec3 {
     a + (b - a) * uv.x + (c - a) * uv.y
 }
-fn directions(p: &Params) -> Vec<Vec3> {
-    if !p.maps.contains(&Map::Ao) {
-        return vec![];
-    }
-    let count = p.samples_per_axis.pow(2) * p.ao_rays.unwrap();
-    (0..count)
-        .map(|i| {
-            let h2 = (i as f32 + 0.5) / count as f32;
-            let (s, c) = (i as f64 * 2.399963229728653).sin_cos();
-            let r = (1. - h2).sqrt();
-            Vec3::new(c as f32 * r, s as f32 * r, h2.sqrt())
-        })
-        .collect()
+pub(crate) fn directions(p: &Params) -> impl Iterator<Item = Vec3> {
+    let count = if p.maps.contains(&Map::Ao) {
+        p.samples_per_axis.pow(2) * p.ao_rays.unwrap()
+    } else {
+        0
+    };
+    (0..count).map(move |i| {
+        let h2 = (i as f32 + 0.5) / count as f32;
+        let (s, c) = (i as f64 * 2.399963229728653).sin_cos();
+        let r = (1. - h2).sqrt();
+        Vec3::new(c as f32 * r, s as f32 * r, h2.sqrt())
+    })
 }
 fn ao(
     ctx: &Context,
@@ -552,7 +551,11 @@ pub fn render(
     let ctx = Context {
         tracer,
         params,
-        dirs: directions(params),
+        dirs: match tracer {
+            Tracer::Cpu(_) => directions(params).collect(),
+            #[cfg(bake_gpu)]
+            Tracer::Gpu(_) => Vec::new(), // uploaded once per job
+        },
         normal: params.maps.contains(&Map::NormalTs),
         curvature: params.maps.contains(&Map::Curvature),
         thickness: params.maps.contains(&Map::Thickness),
@@ -621,7 +624,7 @@ pub fn render(
                     bounds: r.bounds.map(|x| x as u32),
                 }
             });
-            Some(session.begin_set(raster.len(), low, &ctx.dirs)?)
+            Some(session.begin_set(raster.len(), low)?)
         }
     };
     let band_height = BAND;
@@ -688,7 +691,7 @@ pub fn render(
                 gpu.submit(y0, rows, &bins, cancel)?;
             }
             if bins.iter().any(|b| !b.is_empty()) {
-                gpu.copy();
+                gpu.copy()?;
             }
             if let Some((start, len, next)) = bands.peek() {
                 gpu.submit(*start, *len, next, cancel)?;

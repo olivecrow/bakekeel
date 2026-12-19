@@ -1,6 +1,6 @@
 //! One owner drives a D3D11 immediate context. No window or software device.
 //! A batch can retain the device and shader without retaining job bindings.
-use super::{Constants, Output};
+use super::{Constants, Output, capacity};
 use crate::{Failure, Result, fail};
 use bytemuck::Pod;
 use windows::{
@@ -14,21 +14,6 @@ use windows::{
 
 fn runtime(e: Error) -> Failure {
     fail(1, "GPU_ERROR", format!("Direct3D 11: {e}"))
-}
-
-pub(super) fn capacity<T>(count: usize) -> Result<()> {
-    // A structured buffer has an element limit and a 32-bit byte width.
-    // Let the device validate its own allocation budget at CreateBuffer.
-    if count > 1usize << D3D11_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP
-        || count > u32::MAX as usize / size_of::<T>()
-    {
-        return Err(fail(
-            1,
-            "GPU_LIMIT",
-            "Scene exceeds the D3D11 buffer limits. Use params.backend=cpu.",
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) struct Compute {

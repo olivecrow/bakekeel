@@ -231,7 +231,14 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
             if cfg!(bake_gpu) {
                 info["features"].as_array_mut().unwrap().push(json!("gpu"));
                 info["platform"]["backends"] = json!(["cpu", "gpu"]);
-                info["platform"]["gpu_api"] = json!("d3d11");
+                let apis = if cfg!(bake_dxr) {
+                    info["features"].as_array_mut().unwrap().push(json!("dxr"));
+                    json!([GpuApi::D3d12Dxr, GpuApi::D3d11])
+                } else {
+                    json!([GpuApi::D3d11])
+                };
+                info["platform"]["gpu_api"] = apis[0].clone();
+                info["platform"]["gpu_apis"] = apis;
             }
             (0, info)
         }

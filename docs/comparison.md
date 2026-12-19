@@ -1,5 +1,7 @@
 # Full bake comparison
 
+The GPU columns here refer to the original Direct3D 11 implementation. See the [DXR measurements](dxr.md) for the current Windows path.
+
 On the tested relief, the default CPU and a reused GPU device each finished before TextureCraft and Painter in all 20 paired rounds per competitor. A fresh GPU process won every pair from 1024² through 4096². At 512² it beat TextureCraft in two of five bakes. Use the CPU for small one-off jobs. For this scene, use a fresh GPU at 2048² or above, or keep one [Rust baker](usage.md#rust) open for a batch.
 
 ## Bake through file writes

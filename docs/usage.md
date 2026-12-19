@@ -56,23 +56,43 @@ A second form consumes PolyKeel BakeHandoff v1 directly. Keep its files in place
 
 ## CPU or GPU
 
-`params.backend` accepts `"cpu"` (default) or `"gpu"`. The GPU path handles all four maps and both PNG depths. Check for `gpu` in `describe --json` under `features`. This reports build support. Discovery, planning, dry runs and checks do not open a device. The published v0.1.0-beta.1 executable predates this option.
+Choose `params.backend` as `"cpu"` (default) or `"gpu"`. Both support 8- and 16-bit PNGs, all four maps and multiple texture sets. The v0.1.0-beta.1 package predates these GPU options.
 
-A GPU run needs the default Windows graphics adapter to support hardware Direct3D 11 feature level 11.0. Each GPU bake launched from the CLI opens its own device. A [Rust batch](#run-a-batch-on-one-gpu-device) can share the device. On a fresh checkout, build from source, then run this example in PowerShell at the repository root.
+A Windows GPU run uses the default hardware adapter. Jobs with AO try Direct3D 12, DXR tier 1.1 and shader model 6.5. Other maps share the paired projection code. Jobs without AO use Direct3D 11 directly. If the DXR probe or pipeline setup fails, the job automatically selects hardware Direct3D 11 feature level 11.0 before uploading the scene. This choice applies to every set in that job.
+
+`describe --json` lists build support under `features` (`gpu`, optionally `dxr`) and `platform.gpu_apis` in preference order. `platform.gpu_api` is the first entry. Discovery, planning, previews and checks never open a GPU. Read the actual choice in successful `run` and result `check` replies, `keel_result.json` under `result`, or the top level of `bake_result.json`.
+
+| Field | Meaning |
+| --- | --- |
+| `gpu_device` | Hardware adapter name. The backend remains `gpu` on either path. |
+| `gpu_api` | `d3d12_dxr` for hardware AO queries or `d3d11` for compute tracing. |
+| `gpu_fallback` | Present only when AO used D3D11. `dxr_unavailable` means the runtime, device or required features were unavailable. `dxr_init_failed` identifies a setup error. `dxr_not_built` means this binary has no DXR shader. |
+
+Earlier GPU records omit the API and fallback fields. A missing backend in old records means CPU. CPU-only builds can verify either result format. If hardware tracing cannot start or fails during a bake, inspect `GPU_UNAVAILABLE`, `GPU_LIMIT` or `GPU_ERROR` and exit 1. GPU runs never switch to CPU or retry a partial bake. Use `"cpu"` explicitly for a CPU reference.
+
+### Three texture sets in one job
+
+From a source checkout with a fresh destination, run the [GPU example](../examples/job-gpu-sets.json) in PowerShell.
 
 ```powershell
-$job = Get-Content -Raw examples/job.json | ConvertFrom-Json
-$job.params | Add-Member -NotePropertyName backend -NotePropertyValue gpu
-$job.params | Add-Member -NotePropertyName bit_depth -NotePropertyValue 16
-$job.inputs.asset = "examples/bake_input.json"
-$job.output_dir = "out/slab-gpu"
-$job | ConvertTo-Json -Depth 10 | .\target\release\bakekeel.exe run --request - --json
-'{"interface_version":1,"request_id":"verify","inputs":{"result":"out/slab-gpu/keel_result.json"},"params":{}}' | .\target\release\bakekeel.exe check --request - --json
+.\target\release\bakekeel.exe describe --json
+.\target\release\bakekeel.exe run --request examples/job-gpu-sets.json --json
+'{"interface_version":1,"request_id":"verify","inputs":{"result":"examples/out/gpu-sets/keel_result.json"},"params":{}}' | .\target\release\bakekeel.exe check --request - --json
 ```
 
-Expect `result.backend` to be `gpu` and `result.gpu_device` to name the adapter. The native manifest stores `params.backend` and `gpu_device`. A missing backend in older results means CPU. Checks accept either kind of result on a CPU-only build.
+Expect three sets, six verified 16-bit files and `passed:true`. The [lid and base](../examples/sets.json) occlude each other. The spare slab stays clear. Each set gets its own `normal.png` and `mask.png`, even though the basenames repeat. Replies sample two sets. Both manifests preserve all three.
 
-A failed GPU request returns exit 1 with `GPU_UNAVAILABLE`, `GPU_LIMIT` or `GPU_ERROR` for missing hardware or build support, buffer limits or device errors. To retry on the CPU, set `backend` explicitly to `"cpu"`. No automatic fallback occurs. Driver arithmetic may affect edge cases. Use the CPU for a reference bake. See [timing, memory and output comparisons](gpu.md).
+### Windows builds
+
+Run `cargo build --release --locked`. The build looks for `BAKEKEEL_DXC` (path to `dxc.exe`), then `PATH`, then versioned Windows SDK folders. With no compiler found, a warning identifies a D3D11-only build. If the selected compiler fails, use a newer SDK or select D3D11 explicitly. No shader compiler is needed to run the executable.
+
+| Cargo flags | Windows build |
+| --- | --- |
+| Defaults | DXR when DXC is present, always includes D3D11 |
+| `--no-default-features --features gpu` | D3D11 only |
+| `--no-default-features` | CPU only |
+
+See [DXR precision, memory and timings](dxr.md) and [reusing a Rust device](#run-a-batch-on-one-gpu-device).
 
 ## PNG precision
 
@@ -136,7 +156,7 @@ Each JSON invocation returns one object and a newline. `request_id` correlates r
 
 Call `bakekeel::job(op, bytes, base, cancel)` with an operation name, UTF-8 request bytes, a base directory and an `&AtomicBool`. It returns the exit code and JSON response. Use a fresh flag per call and set it to true to request cancellation. Rust callers constructing `Params` directly must supply `bit_depth` as `8` or `16` and `backend` as `Backend::Cpu` or `Backend::Gpu`.
 
-For consecutive jobs, create `let mut baker = bakekeel::Baker::default();` and call `baker.job(op, bytes, base, cancel)` for each request. A successful GPU run can keep the device and shader alive until `drop(baker)` or the end of the scope. Every job reloads inputs, rebuilds geometry, recomputes all samples and releases its buffers. Use `bakekeel::job` for a single call that releases its device on return.
+For consecutive jobs, create `let mut baker = bakekeel::Baker::default();` and call `baker.job(op, bytes, base, cancel)` for each request. A successful GPU run keeps at most one compatible device and its shader alive until `drop(baker)` or the end of the scope. Changing between DXR and D3D11 opens a new device. Every job reloads inputs, rebuilds geometry, recomputes all samples and releases its buffers. Use `bakekeel::job` for a single call that releases its device on return.
 
 ### Run a batch on one GPU device
 

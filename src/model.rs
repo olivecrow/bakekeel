@@ -53,7 +53,7 @@ pub enum Backend {
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
-    /// Defaults to CPU. GPU availability is checked at execution time.
+    /// Defaults to CPU. GPU jobs prefer DXR for AO and use D3D11 otherwise.
     #[serde(default)]
     pub backend: Backend,
     #[schemars(length(min = 1, max = 4))]

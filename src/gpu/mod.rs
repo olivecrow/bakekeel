@@ -1,12 +1,30 @@
 //! A job uploads each High hierarchy once. Low faces change per set, bins
 //! per band. Only sums and coverage counters cross back to the host.
 mod d3d;
+mod device;
+#[cfg(bake_dxr)]
+mod dxr;
 
 use crate::{bvh::PATCH_SIZE, world::World, *};
 use bytemuck::{Pod, Zeroable};
-pub(crate) use d3d::Compute;
-use d3d::{Readback, capacity};
-use glam::Vec3;
+pub(crate) use device::Compute;
+use device::Readback;
+use windows::Win32::Graphics::Direct3D11::D3D11_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP;
+
+fn capacity<T>(count: usize) -> Result<()> {
+    // A structured buffer has an element limit and a 32-bit byte width.
+    // Each device also validates its own allocation budget.
+    if count > 1usize << D3D11_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP
+        || count > u32::MAX as usize / size_of::<T>()
+    {
+        return Err(fail(
+            1,
+            "GPU_LIMIT",
+            "Scene exceeds the GPU buffer limits. Use params.backend=cpu.",
+        ));
+    }
+    Ok(())
+}
 
 // These repr(C) arrays match StructuredBuffer records in bake.hlsl. Pod
 // rejects implicit padding. Constant-buffer rows are explicitly 16 bytes.
@@ -103,7 +121,13 @@ pub(crate) struct Session {
 
 impl Session {
     pub fn name(&self) -> &str {
-        &self.compute.name
+        self.compute.name()
+    }
+    pub fn api(&self) -> GpuApi {
+        self.compute.api()
+    }
+    pub fn fallback(&self) -> Option<DxrFallback> {
+        self.compute.fallback().filter(|_| self.settings.rays > 0)
     }
     pub fn finish(mut self) -> Compute {
         self.compute.clear();
@@ -142,7 +166,7 @@ impl Session {
             for tree in trees {
                 data.extend(tree.gpu_triangles());
             }
-            compute.input(1, &data)?;
+            compute.triangles(&data, cancel)?;
         }
         cancelled(cancel)?;
         {
@@ -166,6 +190,11 @@ impl Session {
         } else {
             0
         };
+        if ao {
+            cancelled(cancel)?;
+            let dirs: Vec<_> = render::directions(p).map(|d| d.to_array()).collect();
+            compute.input(5, &dirs)?;
+        }
         let [width, height] = p.resolution_px;
         let distance =
             |map, v: Option<f32>| v.filter(|_| p.maps.contains(&map)).unwrap_or_default();
@@ -208,19 +237,10 @@ impl Session {
         self.roots[pair]
     }
 
-    pub fn begin_set(
-        &self,
-        count: usize,
-        low: impl Iterator<Item = Low>,
-        dirs: &[Vec3],
-    ) -> Result<Set<'_>> {
+    pub fn begin_set(&self, count: usize, low: impl Iterator<Item = Low>) -> Result<Set<'_>> {
         capacity::<Low>(count)?;
         let data: Vec<_> = low.collect();
         self.compute.input(6, &data)?;
-        if !dirs.is_empty() {
-            self.compute
-                .input(5, &dirs.iter().map(|d| d.to_array()).collect::<Vec<_>>())?;
-        }
         let width = self.settings.width as usize;
         let max_rows = (self.batch * 4).min(256 << 10) / width;
         // When a full tile exceeds the ray budget, finish part of a tile
@@ -287,9 +307,10 @@ impl Set<'_> {
                     .div_ceil(64 / s.axis.pow(2) as usize) as u32,
             );
         }
-        Ok(())
+        // Start the next band before the host filters this one's results.
+        self.output.launch()
     }
-    pub fn copy(&mut self) {
+    pub fn copy(&mut self) -> Result<()> {
         self.output.copy()
     }
     pub fn read<R>(

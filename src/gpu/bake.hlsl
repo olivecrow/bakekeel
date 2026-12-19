@@ -152,6 +152,33 @@ Hit scene(float3 o, float3 d, float nearT, float limit, uint excluded) {
     return h;
 }
 
+#ifdef BAKE_DXR
+RaytracingAccelerationStructure hardwareScene : register(t9);
+
+float rayDistance(float3 pos, float3 d) {
+    RayDesc r;
+    r.Origin = pos;
+    r.Direction = d;
+    r.TMin = bias;
+    r.TMax = reach;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    query.TraceRayInline(hardwareScene,RAY_FLAG_NONE,255,r);
+    while(query.Proceed()) {}
+    if (query.CommittedStatus()!=COMMITTED_TRIANGLE_HIT) return reach;
+
+    // DXR selects the closest triangle. Evaluate its distance using the same
+    // arithmetic as trace() to avoid 16-bit quantization changes on flat faces.
+    // The BLAS contains one geometry in the order of the triangle buffer.
+    Triangle tri = triangles[query.CommittedPrimitiveIndex()];
+    float det = scalar(tri.e, wedge(d,tri.f));
+    if (det>0) {
+        float t = divide(scalar(tri.f,wedge(pos-tri.a,tri.e)),det);
+        if (t>=bias && t<=reach) return t;
+    }
+    return query.CommittedRayT();
+}
+#endif
+
 float occlusion(float3 pos, float3 normal, uint id, uint sampleId, uint rotation) {
     uint stride = axisSamples*axisSamples;
     uint total = stride*rays;
@@ -178,12 +205,17 @@ float occlusion(float3 pos, float3 normal, uint id, uint sampleId, uint rotation
     [loop] for (uint i=sampleId; i<count; i+=stride) {
         float3 dir = directions[i];
         float3 d = u*dir.x + v*dir.y + normal*dir.z;
+#ifdef BAKE_DXR
+        if (numClusters!=0 || scalar(root.axis,d)<=bound)
+            sum += reach - rayDistance(pos,d);
+#else
         if (numClusters==0) {
             if (scalar(root.axis,d) <= bound)
                 sum += reach - trace(0,pos,d,bias,reach,SECONDARY,0).t;
         } else {
             sum += reach - scene(pos,d,bias,reach,NONE).t;
         }
+#endif
     }
     return 1.0 - divide(sum,(reach-bias)*rays);
 }
@@ -240,6 +272,9 @@ void shade(inout Output pixel, Low f, float2 uv, uint sampleId, uint rotation) {
 
 groupshared Output partial[64];
 
+#ifdef BAKE_DXR
+[RootSignature("RootConstants(num32BitConstants=16,b0),SRV(t0),SRV(t1),SRV(t2),SRV(t3),SRV(t4),SRV(t5),SRV(t6),SRV(t7),SRV(t8),SRV(t9),UAV(u0)")]
+#endif
 [numthreads(64,1,1)]
 void bake(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex) {
     uint total = axisSamples*axisSamples;

@@ -18,7 +18,11 @@ The [slab](../examples/job.json) covers 147,456 texels and 589,824 spatial sampl
 
 See [time, accuracy and memory](performance.md) for CPU commit `ec6e916`. Both PNG depths passed channel packing, inversion, header checks and chart filtering across tile and band boundaries. Twelve additional cases matched legacy 8-bit pixels. Both depths produced identical pixels with one and twelve workers for each case. The new checker also accepts older results without a recorded bit depth.
 
-## GPU update
+## Windows GPU selection
+
+See [DXR verification](dxr.md) for the integrated GPU path, availability checks, cross-set AO, memory and 16-bit results. The earlier D3D11 comparisons below remain useful for the fallback path.
+
+## Direct3D 11 baseline
 
 See [CPU and GPU measurements](gpu.md) for timings, reference errors and memory. The Windows source build exercised both PNG depths, all four maps, packing, projection failures and device reuse with changing inputs. Across 12 additional scenes and sampling configurations, both depths matched CPU coverage and all 84 PNGs. The hardware tests cover grids from 1×1 through 8×8, split rows with 4096 AO rays and empty bands. A Windows console break during a 4K GPU bake returned `CANCELLED` and left no output or staging directory. A CPU-only build verified completed GPU results from both manifest formats. Planning and dry runs do not require hardware.
 
@@ -32,10 +36,10 @@ The GPU comparison repeated the door export with its original UV attachments. Bo
 
 Run the [example commands](../README.md#bake-the-example) with a fresh destination. From a source checkout run `cargo test --locked --release`, `cargo fmt --check` and `cargo clippy --locked --release --all-targets -- -D warnings`.
 
-Use `cargo test --locked --release -- --include-ignored` on a machine with a hardware D3D11 adapter to include the two GPU tests. Run `cargo test --locked --release --no-default-features` to test a CPU-only build. Rebuild with `cargo build --locked --release` for the GPU-capable executable.
+Use `cargo test --locked --release -- --include-ignored --test-threads=1` on Windows with hardware D3D11 to include device tests. On a DXR adapter, confirm the [three-set example](usage.md#three-texture-sets-in-one-job) reports `d3d12_dxr`. Repeat the tests with `--no-default-features --features gpu` before the `--` separator for D3D11 only. Run `cargo test --locked --release --no-default-features` for CPU only. Rebuild with `cargo build --locked --release` to restore the default binary.
 
-The current agent guide used 231 tokens with tiktoken 0.14.0, o200k_base and the final newline.
+The agent guide stays within 250 tokens using o200k_base, including its final newline.
 
 ## Performance against other tools
 
-The [full bake comparison](comparison.md) covers TextureCraft 0.7.3 and Steam Substance 3D Painter 7.4.3. The current CPU and a reused GPU each beat both tools in all five rounds at every tested size. At 512² a fresh GPU missed the paired speed target against TextureCraft. The joint accuracy target remains unmet. The source build matched CPU and GPU files in every round.
+The [full bake comparison](comparison.md) covers TextureCraft 0.7.3 and Steam Substance 3D Painter 7.4.3. The CPU and a reused D3D11 device each beat both tools in all five rounds at every tested size. At 512² a fresh GPU missed the paired speed target against TextureCraft. The joint accuracy target remains unmet. The source build matched CPU and GPU files in every round.

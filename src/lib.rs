@@ -112,6 +112,24 @@ struct FileRecord {
     sha256: String,
     channels: Vec<Channel>,
 }
+// These enums are available to the result checker even in CPU-only builds.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum GpuApi {
+    D3d11,
+    D3d12Dxr,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+enum DxrFallback {
+    #[serde(rename = "dxr_not_built")]
+    NotBuilt,
+    #[serde(rename = "dxr_unavailable")]
+    Unavailable,
+    #[serde(rename = "dxr_init_failed")]
+    InitFailed,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -126,10 +144,47 @@ struct Manifest {
     params: Params,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu_api: Option<GpuApi>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu_fallback: Option<DxrFallback>,
     coverage: BTreeMap<String, Coverage>,
     outputs: Vec<FileRecord>,
     timings_ms: BTreeMap<String, f64>,
 }
+impl Manifest {
+    fn gpu_report(&self, result: &mut Value) {
+        if let Some(name) = &self.gpu_device {
+            result["gpu_device"] = json!(name);
+        }
+        if let Some(api) = self.gpu_api {
+            result["gpu_api"] = json!(api);
+        }
+        if let Some(reason) = self.gpu_fallback {
+            result["gpu_fallback"] = json!(reason);
+        }
+    }
+
+    fn valid_gpu(&self) -> bool {
+        let gpu = self.params.backend == Backend::Gpu;
+        let ao = self.params.maps.contains(&Map::Ao);
+        if gpu != self.gpu_device.is_some()
+            || self
+                .gpu_device
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty() || s.len() > 512)
+        {
+            return false;
+        }
+        match self.gpu_api {
+            // Older CPU and D3D11 manifests had no API or fallback fields.
+            None => self.gpu_fallback.is_none(),
+            Some(GpuApi::D3d11) => gpu && ao == self.gpu_fallback.is_some(),
+            Some(GpuApi::D3d12Dxr) => gpu && ao && self.gpu_fallback.is_none(),
+        }
+    }
+}
+
 fn set_ids(scene: &mesh::Scene) -> BTreeMap<String, Vec<String>> {
     scene
         .sets
@@ -342,6 +397,8 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
                     *v != json!(m.params.backend)
                 })
             || report["gpu_device"] != json!(m.gpu_device)
+            || report["gpu_api"] != json!(m.gpu_api)
+            || report["gpu_fallback"] != json!(m.gpu_fallback)
             || report["coverage"] != json!(m.coverage)
         {
             return Err(bad());
@@ -350,10 +407,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
     if m.schema_version != 1
         || m.tool != "bakekeel"
         || m.request_id.is_empty()
-        || (m.params.backend == Backend::Gpu) != m.gpu_device.is_some()
-        || m.gpu_device
-            .as_ref()
-            .is_some_and(|s| s.trim().is_empty() || s.len() > 512)
+        || !m.valid_gpu()
         || m.asset.is_absolute()
         || m.timings_ms.is_empty()
         || m.timings_ms.values().any(|t| *t < 0.)
@@ -406,9 +460,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         }
     }
     let mut result = json!({"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
-    if let Some(device) = m.gpu_device {
-        result["gpu_device"] = json!(device);
-    }
+    m.gpu_report(&mut result);
     Ok(coverage_reply(result, &m.coverage))
 }
 fn relative(inputs: &BTreeMap<PathBuf, String>, root: &Path) -> Result<BTreeMap<PathBuf, String>> {
@@ -461,6 +513,8 @@ fn publish(
         sets: set_ids(scene),
         params: params.clone(),
         gpu_device: None,
+        gpu_api: None,
+        gpu_fallback: None,
         coverage: BTreeMap::new(),
         outputs: vec![],
         timings_ms: BTreeMap::new(),
@@ -478,12 +532,17 @@ fn publish(
     #[cfg(bake_gpu)]
     let tracer = if params.backend == Backend::Gpu {
         // On a cold call the device can start alongside the CPU hierarchy build.
-        let (trees, compute) = if let Some(device) = baker.as_mut().and_then(|b| b.device.take()) {
+        let ao = params.maps.contains(&Map::Ao);
+        let cached = baker
+            .as_mut()
+            .and_then(|b| b.device.take())
+            .filter(|d| d.supports(ao));
+        let (trees, compute) = if let Some(device) = cached {
             (build(), device)
         } else {
             let (trees, (device, init)) = rayon::join(build, || {
                 let t = Instant::now();
-                (gpu::Compute::new(), ms(t))
+                (gpu::Compute::new(ao), ms(t))
             });
             m.timings_ms.insert("gpu_init".into(), init);
             (trees, device?)
@@ -491,6 +550,8 @@ fn publish(
         let upload = Instant::now();
         let session = gpu::Session::new(compute, &trees, params, cancel)?;
         m.gpu_device = Some(session.name().to_owned());
+        m.gpu_api = Some(session.api());
+        m.gpu_fallback = session.fallback();
         m.timings_ms.insert("gpu_upload".into(), ms(upload));
         // The device now owns the packed hierarchy. Release its host copies
         // before allocating the full texture or any staging buffers.
@@ -553,9 +614,7 @@ fn publish(
     m.timings_ms.insert("verified".into(), ms(start));
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
     let mut result = json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
-    if let Some(device) = &m.gpu_device {
-        result["gpu_device"] = json!(device);
-    }
+    m.gpu_report(&mut result);
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
     write_record(dir, BAKE_MANIFEST, &bytes)?;

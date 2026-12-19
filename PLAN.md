@@ -1,6 +1,8 @@
 # BakeKeel design
 
-**Current milestone** — Full High → Low baking of every pair and set. Select normal_ts, ao, curvature and thickness. Pack linear 8- or 16-bit PNGs. CPU is the default. Windows builds can offload rasterization and tracing to Direct3D 11. A Rust batch can keep its device open while rebuilding the entire scene on each call. See [CPU vs GPU](docs/gpu.md) and [CPU optimizations](docs/performance.md). The CPU and a reused GPU met the [full bake speed goal](docs/comparison.md) against both tools from 512² through 4096². Accuracy gains fell short of the joint threshold.
+**Current milestone** — Full High → Low baking of every pair and set. Select normal_ts, ao, curvature and thickness. Pack linear 8- or 16-bit PNGs. CPU is the default. Windows GPU jobs prefer Direct3D 12 with inline DXR queries for AO and automatically use Direct3D 11 when unavailable. Jobs without AO use Direct3D 11. See [DXR verification](docs/dxr.md). A Rust batch can keep its device open while rebuilding the entire scene on each call. See [CPU vs GPU](docs/gpu.md) and [CPU optimizations](docs/performance.md). The CPU and a reused GPU met the [full bake speed goal](docs/comparison.md) against both tools from 512² through 4096². Accuracy gains fell short of the joint threshold.
+
+Use `development` for implementation and tests. Publish releases only from `main`.
 
 ## Later work
 

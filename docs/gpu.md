@@ -1,6 +1,8 @@
-# CPU and GPU measurements
+# CPU and Direct3D 11 measurements
 
-Use the default CPU for small, one-off bakes. Try [`params.backend` set to `"gpu"`](usage.md#cpu-or-gpu) for expensive shading or a batch that can keep a device open. These results cover one Windows x86-64 desktop with a Ryzen 5 5600X, 12 Rayon workers, GeForce RTX 3070 8 GB, driver 621.40, Rust 1.94.1 and locked release builds. The GPU path uses Direct3D 11 compute on the default hardware adapter.
+These measurements predate the automatic DXR path. See [DXR and multi-set results](dxr.md) for the integrated build. The example at the end uses the current selection rules.
+
+Use the default CPU for small, one-off bakes. Try [`params.backend` set to `"gpu"`](usage.md#cpu-or-gpu) for expensive shading or a batch that can keep a device open. These results cover one Windows x86-64 desktop with a Ryzen 5 5600X, 12 Rayon workers, GeForce RTX 3070 8 GB, driver 621.40, Rust 1.94.1 and locked release builds. The measured GPU path used Direct3D 11 compute on the default hardware adapter.
 
 See [TextureCraft and Painter](comparison.md) for an additional four-size comparison with the same source build.
 
@@ -112,8 +114,8 @@ foreach ($mode in "cpu", "gpu") {
     $manifest = Get-Content -Raw "$($job.output_dir)/bake_result.json" | ConvertFrom-Json
     $hashes = $manifest.outputs.sha256 -join ","
     if ($mode -eq "cpu") { $reference = $hashes }
-    if ($hashes -ne $reference) { throw "PNG hashes differ" }
     [pscustomobject]@{ Backend=$result.backend; Device=$result.gpu_device
+        Api=$result.gpu_api; MatchCPU=($hashes -eq $reference)
         BakeMs=$result.through_files_ms; CliMs=$timer.Elapsed.TotalMilliseconds }
 }
 ```
