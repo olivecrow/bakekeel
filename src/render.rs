@@ -106,8 +106,9 @@ fn ao(
     let max = ctx.params.ao_distance_m.unwrap();
     let stride = ctx.params.samples_per_axis.pow(2) as usize;
     let dirs = &ctx.dirs;
-    let trees = &ctx.world.trees;
-    let candidates = near.query(ctx.world, h.point, max);
+    let world = ctx.tracer.cpu();
+    let trees = &world.trees;
+    let candidates = near.query(world, h.point, max);
     let single = (candidates == [pair]).then(|| trees[pair].local_cone(h));
     let fraction = match single {
         Some(cone) => cone.occluding_fraction(h.normal),
@@ -192,8 +193,24 @@ impl RasterFace<'_> {
         u1 >= 0. && v1 >= 0. && u0 + v0 <= 1.
     }
 }
+pub(crate) enum Tracer<'a> {
+    Cpu(World<'a>),
+    #[cfg(bake_gpu)]
+    Gpu(gpu::Session),
+}
+
+impl Tracer<'_> {
+    fn cpu(&self) -> &World<'_> {
+        match self {
+            Self::Cpu(world) => world,
+            #[cfg(bake_gpu)]
+            Self::Gpu(_) => unreachable!("only CPU tiles trace through the host hierarchy"),
+        }
+    }
+}
+
 struct Context<'a> {
-    world: &'a World<'a>,
+    tracer: &'a Tracer<'a>,
     params: &'a Params,
     dirs: Vec<Vec3>,
     normal: bool,
@@ -224,10 +241,10 @@ impl Context<'_> {
         pixel.covered += 1;
         pixel.chart = r.chart;
         pixel.pair = r.pair;
-        let tree = &self.world.trees[r.pair];
+        let world = self.tracer.cpu();
+        let tree = &world.trees[r.pair];
         let Some(h) = tree.trace(start, d, 0., len, Mode::Primary) else {
-            if self
-                .world
+            if world
                 .trees
                 .iter()
                 .enumerate()
@@ -295,6 +312,130 @@ impl Coverage {
 }
 
 impl Context<'_> {
+    // Both backends use the same normal quantizer, chart filter and coverage accounting.
+    fn store_row(
+        &self,
+        row: &mut [u8],
+        samples: &mut [AoSample],
+        pixels: impl Iterator<Item = Pixel>,
+        fmt: Format,
+        seen: &[AtomicBool],
+        counts: &mut Coverage,
+    ) -> Result<()> {
+        for (dx, (dst, p)) in row.chunks_exact_mut(fmt.stride).zip(pixels).enumerate() {
+            if p.covered == 0 {
+                continue;
+            }
+            dst[0] = 1;
+            counts.covered_pixels += 1;
+            counts.covered_samples += p.covered as u64;
+            counts.misses += p.miss as u64;
+            counts.wrong_hits += p.wrong as u64;
+            counts.backfaces += p.back as u64;
+            counts.missing_exits += p.missing_exit as u64;
+            if !seen[p.pair].load(Ordering::Relaxed) {
+                seen[p.pair].store(true, Ordering::Relaxed);
+            }
+            let n = p.covered as f32;
+            if self.normal {
+                let mut v = p.n.normalize_or_zero();
+                if v == Vec3::ZERO && p.miss + p.wrong + p.back == 0 {
+                    return Err(reject("NORMAL", "Undefined filtered normal"));
+                }
+                if self.params.normal_y == "-Y" {
+                    v.y = -v.y;
+                }
+                let v = if fmt.step == 1 {
+                    encode(v)
+                } else {
+                    v * 0.5 + Vec3::splat(0.5)
+                };
+                for (i, c) in v.to_array().into_iter().enumerate() {
+                    fmt.write(dst, fmt.normal + i * fmt.step, c);
+                }
+            }
+            if fmt.ao != 0 {
+                if samples.is_empty() {
+                    fmt.write(dst, fmt.ao, p.ao / n);
+                } else {
+                    samples[dx] = AoSample {
+                        value: p.ao / n,
+                        chart: p.chart,
+                    };
+                }
+            }
+            if self.curvature {
+                fmt.write(dst, fmt.curvature, p.curvature / n);
+            }
+            if self.thickness {
+                fmt.write(dst, fmt.thickness, p.thickness / n);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(bake_gpu)]
+    fn download(
+        &self,
+        tile: &mut Tile<'_>,
+        raster: &[RasterFace<'_>],
+        fmt: Format,
+        seen: &[AtomicBool],
+        band: &[gpu::Output],
+        y0: usize,
+    ) -> Result<Coverage> {
+        let mut counts = Coverage::default();
+        let w = self.params.resolution_px[0] as usize;
+        let max = self.params.samples_per_axis.pow(2);
+        for (dy, row) in tile.rows.iter_mut().enumerate() {
+            if row.is_empty() {
+                break;
+            }
+            let from = (tile.y + dy - y0) * w + tile.x;
+            let mut pixels = [Pixel::default(); TILE];
+            for (p, v) in pixels
+                .iter_mut()
+                .zip(&band[from..from + row.len() / fmt.stride])
+            {
+                if v.count > max
+                    || v.face as usize >= raster.len()
+                    || !Vec3::from_array(v.n).is_finite()
+                    || !v.ao.is_finite()
+                    || !v.curvature.is_finite()
+                    || !v.thickness.is_finite()
+                {
+                    return Err(fail(1, "GPU_ERROR", "Invalid GPU pixel"));
+                }
+                if v.count == 0 {
+                    continue;
+                }
+                let face = &raster[v.face as usize];
+                *p = Pixel {
+                    chart: face.chart,
+                    pair: face.pair,
+                    n: Vec3::from_array(v.n),
+                    ao: v.ao,
+                    curvature: v.curvature,
+                    thickness: v.thickness,
+                    covered: v.count,
+                    miss: v.errors & 255,
+                    wrong: (v.errors >> 8) & 255,
+                    back: (v.errors >> 16) & 255,
+                    missing_exit: v.errors >> 24,
+                };
+            }
+            self.store_row(
+                row,
+                tile.samples[dy],
+                pixels.into_iter(),
+                fmt,
+                seen,
+                &mut counts,
+            )?;
+        }
+        Ok(counts)
+    }
+
     fn tile(
         &self,
         tile: &mut Tile<'_>,
@@ -339,55 +480,14 @@ impl Context<'_> {
                     }
                 }
             }
-            for (dx, (dst, p)) in row.chunks_exact_mut(fmt.stride).zip(pixels).enumerate() {
-                if p.covered == 0 {
-                    continue;
-                }
-                dst[0] = 1;
-                counts.covered_pixels += 1;
-                counts.covered_samples += p.covered as u64;
-                counts.misses += p.miss as u64;
-                counts.wrong_hits += p.wrong as u64;
-                counts.backfaces += p.back as u64;
-                counts.missing_exits += p.missing_exit as u64;
-                if !seen[p.pair].load(Ordering::Relaxed) {
-                    seen[p.pair].store(true, Ordering::Relaxed);
-                }
-                let n = p.covered as f32;
-                if self.normal {
-                    let mut v = p.n.normalize_or_zero();
-                    if v == Vec3::ZERO && p.miss + p.wrong + p.back == 0 {
-                        return Err(reject("NORMAL", "Undefined filtered normal"));
-                    }
-                    if self.params.normal_y == "-Y" {
-                        v.y = -v.y;
-                    }
-                    let v = if fmt.step == 1 {
-                        encode(v)
-                    } else {
-                        v * 0.5 + Vec3::splat(0.5)
-                    };
-                    for (i, c) in v.to_array().into_iter().enumerate() {
-                        fmt.write(dst, fmt.normal + i * fmt.step, c);
-                    }
-                }
-                if fmt.ao != 0 {
-                    if tile.samples[dy].is_empty() {
-                        fmt.write(dst, fmt.ao, p.ao / n);
-                    } else {
-                        tile.samples[dy][dx] = AoSample {
-                            value: p.ao / n,
-                            chart: p.chart,
-                        };
-                    }
-                }
-                if self.curvature {
-                    fmt.write(dst, fmt.curvature, p.curvature / n);
-                }
-                if self.thickness {
-                    fmt.write(dst, fmt.thickness, p.thickness / n);
-                }
-            }
+            self.store_row(
+                row,
+                tile.samples[dy],
+                pixels.into_iter(),
+                fmt,
+                seen,
+                &mut counts,
+            )?;
         }
         Ok(counts)
     }
@@ -445,12 +545,12 @@ fn filter_ao(
 
 pub fn render(
     faces: &mut [(usize, Face)],
-    world: &World,
+    tracer: &Tracer,
     params: &Params,
     cancel: &AtomicBool,
 ) -> Result<Image> {
     let ctx = Context {
-        world,
+        tracer,
         params,
         dirs: directions(params),
         normal: params.maps.contains(&Map::NormalTs),
@@ -501,6 +601,33 @@ pub fn render(
             });
         }
     }
+    #[cfg(bake_gpu)]
+    let mut device = match tracer {
+        Tracer::Cpu(_) => None,
+        Tracer::Gpu(session) => {
+            let low = raster.iter().map(|r| {
+                let f = r.face;
+                gpu::Low {
+                    p: f.p.map(|v| v.to_array()),
+                    n: f.n.map(|v| v.to_array()),
+                    t: f.tangent.map(|v| v.truncate().to_array()),
+                    cage: f.cage.unwrap_or_default().map(|v| v.to_array()),
+                    sign: f.tangent[0].w,
+                    root: session.root(r.pair),
+                    has_cage: f.cage.is_some() as u32,
+                    origin: r.origin.to_array(),
+                    du: r.du.to_array(),
+                    dv: r.dv.to_array(),
+                    bounds: r.bounds.map(|x| x as u32),
+                }
+            });
+            Some(session.begin_set(raster.len(), low, &ctx.dirs)?)
+        }
+    };
+    let band_height = BAND;
+    #[cfg(bake_gpu)]
+    let band_height = device.as_ref().map_or(band_height, |d| d.rows);
+
     let fmt = Format::new(params);
     let stride = fmt.stride * w;
     let mut image = Image {
@@ -510,34 +637,61 @@ pub fn render(
         format: fmt,
         coverage: Coverage::default(),
     };
-    let seen: Vec<_> = (0..world.trees.len())
-        .map(|_| AtomicBool::new(false))
-        .collect();
+    let pair_count = raster.iter().map(|r| r.pair + 1).max().unwrap_or_default();
+    let seen: Vec<_> = (0..pair_count).map(|_| AtomicBool::new(false)).collect();
     let rays = params.ao_rays.unwrap_or(0);
     let filter = fmt.ao != 0 && rays >= 8;
     let pitch = w + 2;
     let mut ao = if filter {
-        vec![AoSample::default(); (BAND.min(h) + 3) * pitch]
+        vec![AoSample::default(); (band_height.min(h) + 3) * pitch]
     } else {
         vec![]
     };
 
-    for y0 in (0..h).step_by(BAND) {
-        cancelled(cancel)?;
-        let end = (y0 + BAND).min(h);
-        let rows = end - y0;
-        let mut bins = vec![vec![]; rows.div_ceil(TILE) * columns];
-        for (id, r) in raster.iter().enumerate() {
-            let [left, top, right, bottom] = r.bounds;
-            if bottom <= y0 || top >= end {
-                continue;
-            }
-            for ty in top.max(y0) / TILE..bottom.min(end).div_ceil(TILE) {
-                for tx in left / TILE..right.div_ceil(TILE) {
-                    if r.intersects_tile(tx, ty, h) {
-                        bins[(ty - y0 / TILE) * columns + tx].push(id);
+    let mut bands = (0..h)
+        .step_by(band_height)
+        .map(|y0| {
+            let end = (y0 + band_height).min(h);
+            let rows = end - y0;
+            let mut bins = vec![vec![]; rows.div_ceil(TILE) * columns];
+            for (id, r) in raster.iter().enumerate() {
+                let [left, top, right, bottom] = r.bounds;
+                if bottom <= y0 || top >= end {
+                    continue;
+                }
+                for ty in top.max(y0) / TILE..bottom.min(end).div_ceil(TILE) {
+                    for tx in left / TILE..right.div_ceil(TILE) {
+                        if r.intersects_tile(tx, ty, h) {
+                            bins[(ty - y0 / TILE) * columns + tx].push(id);
+                        }
                     }
                 }
+            }
+            (y0, rows, bins)
+        })
+        .peekable();
+    #[cfg_attr(
+        not(bake_gpu),
+        expect(
+            clippy::while_let_on_iterator,
+            reason = "GPU builds look ahead by one band"
+        )
+    )]
+    while let Some((y0, rows, bins)) = bands.next() {
+        cancelled(cancel)?;
+        let end = y0 + rows;
+        #[cfg(bake_gpu)]
+        if let Some(gpu) = device.as_mut() {
+            // Copy before reusing the output buffer. While the CPU consumes
+            // this staging buffer the GPU can trace the following band.
+            if y0 == 0 {
+                gpu.submit(y0, rows, &bins, cancel)?;
+            }
+            if bins.iter().any(|b| !b.is_empty()) {
+                gpu.copy();
+            }
+            if let Some((start, len, next)) = bands.peek() {
+                gpu.submit(*start, *len, next, cancel)?;
             }
         }
         let mut tiles: Vec<_> = bins
@@ -577,14 +731,33 @@ pub fn render(
                 }
             }
         }
-        let partial = tiles
-            .par_iter_mut()
-            .filter(|t| !t.faces.is_empty())
-            .map(|t| ctx.tile(t, &raster, fmt, &seen, cancel))
-            .try_reduce(Coverage::default, |mut a, b| {
-                a.add(b);
-                Ok(a)
-            })?;
+        let mut shade = |#[cfg(bake_gpu)] values: Option<&[gpu::Output]>| {
+            tiles
+                .par_iter_mut()
+                .filter(|t| !t.faces.is_empty())
+                .map(|t| {
+                    #[cfg(bake_gpu)]
+                    if let Some(raw) = values {
+                        cancelled(cancel)?;
+                        return ctx.download(t, &raster, fmt, &seen, raw, y0);
+                    }
+                    ctx.tile(t, &raster, fmt, &seen, cancel)
+                })
+                .try_reduce(Coverage::default, |mut a, b| {
+                    a.add(b);
+                    Ok(a)
+                })
+        };
+        #[cfg(bake_gpu)]
+        let partial = match &mut device {
+            Some(gpu) if bins.iter().any(|bin| !bin.is_empty()) => {
+                gpu.read(w * rows, |raw| shade(Some(raw)))?
+            }
+            Some(_) => Coverage::default(),
+            None => shade(None)?,
+        };
+        #[cfg(not(bake_gpu))]
+        let partial = shade()?;
         image.coverage.add(partial);
         if filter {
             // Defer the last row until its lower neighbour is available.

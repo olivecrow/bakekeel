@@ -3,6 +3,8 @@ mod agent;
 mod json_input;
 pub use agent::{cli, cli_error, job};
 mod bvh;
+#[cfg(bake_gpu)]
+mod gpu;
 mod image;
 mod mesh;
 mod model;
@@ -23,6 +25,21 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
+
+/// An optional library lifetime for a series of full jobs. The first GPU
+/// bake opens a device. Drop the baker to release it. No mesh, samples,
+/// texture or result data carry over between calls.
+#[derive(Default)]
+pub struct Baker {
+    #[cfg(bake_gpu)]
+    device: Option<gpu::Compute>,
+}
+
+struct Run<'a> {
+    cancel: &'a AtomicBool,
+    #[cfg(bake_gpu)]
+    baker: Option<&'a mut Baker>,
+}
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BIAS: f32 = 0.00001;
@@ -107,6 +124,8 @@ struct Manifest {
     pair_ids: Vec<String>,
     sets: BTreeMap<String, Vec<String>>,
     params: Params,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu_device: Option<String>,
     coverage: BTreeMap<String, Coverage>,
     outputs: Vec<FileRecord>,
     timings_ms: BTreeMap<String, f64>,
@@ -317,6 +336,12 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             || report
                 .get("bit_depth")
                 .map_or(m.params.bit_depth != 8, |v| *v != m.params.bit_depth)
+            || report
+                .get("backend")
+                .map_or(m.params.backend != Backend::Cpu, |v| {
+                    *v != json!(m.params.backend)
+                })
+            || report["gpu_device"] != json!(m.gpu_device)
             || report["coverage"] != json!(m.coverage)
         {
             return Err(bad());
@@ -325,6 +350,10 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
     if m.schema_version != 1
         || m.tool != "bakekeel"
         || m.request_id.is_empty()
+        || (m.params.backend == Backend::Gpu) != m.gpu_device.is_some()
+        || m.gpu_device
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.len() > 512)
         || m.asset.is_absolute()
         || m.timings_ms.is_empty()
         || m.timings_ms.values().any(|t| *t < 0.)
@@ -376,10 +405,11 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             verify_png(base, f, &m.params, false, cancel)?;
         }
     }
-    Ok(coverage_reply(
-        json!({"bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()}),
-        &m.coverage,
-    ))
+    let mut result = json!({"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
+    if let Some(device) = m.gpu_device {
+        result["gpu_device"] = json!(device);
+    }
+    Ok(coverage_reply(result, &m.coverage))
 }
 fn relative(inputs: &BTreeMap<PathBuf, String>, root: &Path) -> Result<BTreeMap<PathBuf, String>> {
     inputs
@@ -399,8 +429,9 @@ fn publish(
     params: &Params,
     layouts: &[Layout],
     id: &str,
-    cancel: &AtomicBool,
+    run: Run<'_>,
 ) -> Result<(Value, Vec<Value>)> {
+    let cancel = run.cancel;
     let start = Instant::now();
     cancelled(cancel)?;
     destination(dir)?;
@@ -429,21 +460,53 @@ fn publish(
         pair_ids: scene.ids.clone(),
         sets: set_ids(scene),
         params: params.clone(),
+        gpu_device: None,
         coverage: BTreeMap::new(),
         outputs: vec![],
         timings_ms: BTreeMap::new(),
     };
-    let trees = world::World::new(
-        &scene.high,
-        params
-            .ao_distance_m
-            .filter(|_| params.maps.contains(&Map::Ao)),
-    );
+    let build = || {
+        world::World::new(
+            &scene.high,
+            params
+                .ao_distance_m
+                .filter(|_| params.maps.contains(&Map::Ao)),
+        )
+    };
+    #[cfg(bake_gpu)]
+    let mut baker = run.baker;
+    #[cfg(bake_gpu)]
+    let tracer = if params.backend == Backend::Gpu {
+        // On a cold call the device can start alongside the CPU hierarchy build.
+        let (trees, compute) = if let Some(device) = baker.as_mut().and_then(|b| b.device.take()) {
+            (build(), device)
+        } else {
+            let (trees, (device, init)) = rayon::join(build, || {
+                let t = Instant::now();
+                (gpu::Compute::new(), ms(t))
+            });
+            m.timings_ms.insert("gpu_init".into(), init);
+            (trees, device?)
+        };
+        let upload = Instant::now();
+        let session = gpu::Session::new(compute, &trees, params, cancel)?;
+        m.gpu_device = Some(session.name().to_owned());
+        m.timings_ms.insert("gpu_upload".into(), ms(upload));
+        // The device now owns the packed hierarchy. Release its host copies
+        // before allocating the full texture or any staging buffers.
+        drop(trees);
+        drop(std::mem::take(&mut scene.high));
+        render::Tracer::Gpu(session)
+    } else {
+        render::Tracer::Cpu(build())
+    };
+    #[cfg(not(bake_gpu))]
+    let tracer = render::Tracer::Cpu(build());
     m.timings_ms.insert("prepare".into(), ms(start));
 
     for (set, mut faces) in std::mem::take(&mut scene.sets) {
         let t = Instant::now();
-        let image = render::render(&mut faces, &trees, params, cancel)?;
+        let image = render::render(&mut faces, &tracer, params, cancel)?;
         drop(faces);
         m.timings_ms.insert(format!("{set}/render"), ms(t));
         m.coverage.insert(set.clone(), image.coverage.clone());
@@ -474,7 +537,12 @@ fn publish(
             m.outputs.extend(records);
         }
     }
-    drop(trees);
+    #[cfg(bake_gpu)]
+    if let (render::Tracer::Gpu(session), Some(host)) = (tracer, baker) {
+        host.device = Some(session.finish());
+    }
+    #[cfg(not(bake_gpu))]
+    drop(tracer);
     drop(std::mem::take(&mut scene.high));
     let files_ms = ms(start);
     m.timings_ms.insert("through_files".into(), files_ms);
@@ -484,7 +552,10 @@ fn publish(
     }
     m.timings_ms.insert("verified".into(), ms(start));
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
-    let result = json!({"bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
+    let mut result = json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
+    if let Some(device) = &m.gpu_device {
+        result["gpu_device"] = json!(device);
+    }
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
     write_record(dir, BAKE_MANIFEST, &bytes)?;
@@ -508,7 +579,8 @@ fn publish(
     Ok((coverage_reply(result, &m.coverage), artifacts))
 }
 
-fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Value, Vec<Value>)> {
+fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Vec<Value>)> {
+    let cancel = run.cancel;
     let req = agent::request(op, raw, base)?;
     cancelled(cancel)?;
     if let Some(result) = req.inputs.result {
@@ -523,6 +595,14 @@ fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Va
         .layouts()
         .map_err(|e| if e.field.is_some() { e } else { e.at("params") })?;
     let writing = op == "run" && !req.dry_run;
+    if writing && params.backend == Backend::Gpu && !cfg!(bake_gpu) {
+        return Err(fail(
+            1,
+            "GPU_UNAVAILABLE",
+            "This build lacks GPU support. Use a Windows GPU build or params.backend=cpu.",
+        )
+        .at("params.backend"));
+    }
     let out = req.output_dir.map(|v| base.join(v));
     if writing {
         destination(
@@ -540,12 +620,12 @@ fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Va
             &params,
             &layouts,
             &req.request_id,
-            cancel,
+            run,
         );
     }
     if op == "check" {
         return Ok((
-            json!({"bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
+            json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
             "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
             "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()}),
             vec![],
@@ -564,7 +644,7 @@ fn execute(op: &str, raw: Value, base: &Path, cancel: &AtomicBool) -> Result<(Va
         .take(16)
         .collect();
     let input_base = base.canonicalize().map_err(io)?;
-    let mut data = json!({"bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
+    let mut data = json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
         "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
         "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>(),
         "inputs":scene.inputs.keys().filter_map(|p|pathdiff::diff_paths(p,&input_base)).take(16).collect::<Vec<_>>(),"blockers":[]});

@@ -81,6 +81,8 @@ pub fn describe(op: &str) -> Value {
         properties["files_total"] = count.clone();
         properties["inputs_total"] = count.clone();
     }
+    properties["backend"] = json!({"enum":["cpu","gpu"]});
+    properties["gpu_device"] = json!({"type":"string","minLength":1});
     properties["bit_depth"] = json!({"type":"integer","enum":[8,16]});
     properties["truncated"] = json!({"type":"boolean"});
     if op != "plan" {

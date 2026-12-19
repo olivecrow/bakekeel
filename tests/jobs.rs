@@ -515,6 +515,7 @@ fn legacy_depth_and_partial_tiles() {
     let path = d.path().join("default/bake_result.json");
     let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     m["params"].as_object_mut().unwrap().remove("bit_depth");
+    m["params"].as_object_mut().unwrap().remove("backend");
     fs::write(path, m.to_string()).unwrap();
     assert_eq!(
         cli(&d, "check", &verify("default"), 0)["result"]["bit_depth"],
@@ -567,6 +568,193 @@ fn ao_across_tile_and_band_boundaries() {
                 &second[j..j + 120 * step],
                 "row {y}"
             );
+        }
+    }
+}
+
+#[test]
+fn backend_contract_and_previews() {
+    let (d, _, mut q) = setup();
+    let info = command(d.path(), &["describe", "--json"], "", 0);
+    assert_eq!(info["platform"]["backend"], "cpu");
+    assert_eq!(
+        info["features"].as_array().unwrap().contains(&json!("gpu")),
+        cfg!(bake_gpu)
+    );
+    assert_eq!(cli(&d, "plan", &q, 0)["result"]["backend"], "cpu");
+    for op in ["plan", "run", "check"] {
+        let schema = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
+        let defs = &schema["request_schema"]["$defs"];
+        assert_eq!(defs["Backend"]["enum"], json!(["cpu", "gpu"]));
+        assert_eq!(defs["Params"]["properties"]["backend"]["default"], "cpu");
+    }
+    for value in [json!("auto"), json!(false), json!(null), json!("cuda")] {
+        q["params"]["backend"] = value;
+        assert_eq!(cli(&d, "plan", &q, 2)["error"]["code"], "INVALID_PARAMS");
+    }
+    q["params"]["backend"] = json!("gpu");
+    for op in ["plan", "check"] {
+        assert_eq!(cli(&d, op, &q, 0)["result"]["backend"], "gpu");
+    }
+    q["dry_run"] = json!(true);
+    assert_eq!(cli(&d, "run", &q, 0)["result"]["backend"], "gpu");
+    #[cfg(not(bake_gpu))]
+    {
+        q["dry_run"] = json!(false);
+        assert_eq!(cli(&d, "run", &q, 1)["error"]["code"], "GPU_UNAVAILABLE");
+    }
+    assert!(!d.path().join("out").exists());
+}
+
+#[test]
+fn backend_manifest_integrity() {
+    let (d, _, mut q) = setup();
+    bake(&d, &mut q, "out");
+    let path = d.path().join("out/keel_result.json");
+    let mut v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    v["result"]["backend"] = json!("gpu");
+    fs::write(&path, v.to_string()).unwrap();
+    let mut verify_common = verify("out");
+    verify_common["inputs"]["result"] = json!("out/keel_result.json");
+    assert_eq!(
+        cli(&d, "check", &verify_common, 3)["diagnostics"][0]["code"],
+        "INVALID_RESULT"
+    );
+    let native = d.path().join("out/bake_result.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&native).unwrap()).unwrap();
+    m["params"]["backend"] = json!("gpu");
+    fs::write(&native, m.to_string()).unwrap();
+    assert_eq!(
+        cli(&d, "check", &verify("out"), 3)["diagnostics"][0]["code"],
+        "INVALID_RESULT"
+    );
+}
+
+#[cfg(bake_gpu)]
+#[test]
+#[ignore = "requires a hardware D3D11 device"]
+fn hardware_matches_cpu_across_jobs() {
+    let (d, mut a, mut q) = setup();
+    let mut baker = bakekeel::Baker::default();
+    let flag = AtomicBool::new(false);
+    let mut compare = |q: &mut Value, label: &str| {
+        let cpu = format!("cpu-{label}");
+        let gpu = format!("gpu-{label}");
+        q["params"]["backend"] = json!("cpu");
+        q["output_dir"] = json!(cpu);
+        let reference = cli(&d, "run", q, 0);
+        q["params"]["backend"] = json!("gpu");
+        q["output_dir"] = json!(gpu);
+        let (code, r) = baker.job("run", q.to_string().as_bytes(), d.path(), &flag);
+        assert_eq!(code, 0, "{r}");
+        assert_eq!(r["result"]["backend"], "gpu");
+        let name = &r["result"]["gpu_device"];
+        assert!(!name.as_str().unwrap().is_empty());
+        assert_eq!(r["result"]["coverage"], reference["result"]["coverage"]);
+        let get = |dir: &str| -> Value {
+            serde_json::from_slice(&fs::read(d.path().join(dir).join("bake_result.json")).unwrap())
+                .unwrap()
+        };
+        let m = get(&gpu);
+        assert_eq!(m["outputs"], get(&cpu)["outputs"], "{label}");
+        assert_eq!(m["gpu_device"], *name);
+        assert_eq!(m["timings_ms"]["gpu_init"].is_number(), label == "first");
+        let mut check = verify(&gpu);
+        for file in ["bake_result", "keel_result"] {
+            check["inputs"]["result"] = json!(format!("{gpu}/{file}.json"));
+            let report = cli(&d, "check", &check, 0);
+            assert_eq!(report["result"]["gpu_device"], *name);
+        }
+    };
+    // Four maps, packed outputs, odd dimensions and a partial last band.
+    q["params"]["resolution_px"] = json!([75, 257]);
+    compare(&mut q, "first");
+    let cage = LOW
+        .replace(" 0 0.05", " 0.01 0.05")
+        .replace(" 0 -0.05", " 0.01 -0.05");
+    fs::write(d.path().join("cage.obj"), cage).unwrap();
+    a["pairs"][0]["cage"] = json!("cage.obj");
+    q["params"]["bit_depth"] = json!(16);
+    q["params"]["normal_y"] = json!("-Y");
+    asset(&d, &a);
+    compare(&mut q, "cage");
+    // A fresh scene on the same device must include cross-set occluders.
+    a["pairs"][0].as_object_mut().unwrap().remove("cage");
+    let mut roof = a["pairs"][0].clone();
+    roof["id"] = json!("lid");
+    roof["set"] = json!("roof");
+    roof["transform"] = json!([
+        [1, 0, 0, 0.05],
+        [0, -1, 0, 0.008],
+        [0, 0, 1, 0.05],
+        [0, 0, 0, 1]
+    ]);
+    a["pairs"].as_array_mut().unwrap().push(roof);
+    asset(&d, &a);
+    basic(&mut q, json!(["ao"]));
+    q["params"]["samples_per_axis"] = json!(1);
+    q["params"]["resolution_px"] = json!([128, 512]);
+    compare(&mut q, "shadow");
+    let ao = read(&d, "gpu-shadow/metal/ao.png");
+    assert!(ao[(320 * 128 + 96) * 2] < 230);
+    // Exercise all 64 lanes, unused lanes and partial tiles.
+    a["pairs"].as_array_mut().unwrap().pop();
+    asset(&d, &a);
+    q["params"]["samples_per_axis"] = json!(8);
+    q["params"]["ao_rays"] = json!(7);
+    q["params"]["resolution_px"] = json!([31, 33]);
+    compare(&mut q, "last");
+    for s in [3, 4, 5, 6, 7] {
+        q["params"]["samples_per_axis"] = json!(s);
+        compare(&mut q, &format!("grid-{s}"));
+    }
+    // With the largest ray budget even one row needs multiple fenced dispatches.
+    q["params"]["samples_per_axis"] = json!(8);
+    q["params"]["ao_rays"] = json!(4096);
+    q["params"]["padding_px"] = json!(0);
+    q["params"]["resolution_px"] = json!([271, 2]);
+    compare(&mut q, "split-row");
+    // Empty first and last bands, with no AO directions on the new job.
+    basic(&mut q, json!(["thickness"]));
+    q["params"]["samples_per_axis"] = json!(1);
+    q["params"]["resolution_px"] = json!([31, 2049]);
+    compare(&mut q, "thin");
+}
+
+#[cfg(bake_gpu)]
+#[test]
+#[ignore = "requires a hardware D3D11 device"]
+fn hardware_rejects_bad_projections_without_publication() {
+    let (d, mut a, mut q) = setup();
+    basic(&mut q, json!(["normal_ts"]));
+    let mut lid = a["pairs"][0].clone();
+    lid["id"] = json!("lid");
+    lid["set"] = json!("roof");
+    a["pairs"].as_array_mut().unwrap().push(lid);
+    a["pairs"][0]["high"] = json!("partial.obj");
+    fs::write(
+        d.path().join("partial.obj"),
+        LOW.replace("f 1/1/1 3/3/1 4/4/1", ""),
+    )
+    .unwrap();
+    for counter in ["wrong_hits", "misses", "backfaces"] {
+        asset(&d, &a);
+        q["params"]["backend"] = json!("cpu");
+        let cpu = cli(&d, "run", &q, 3);
+        q["params"]["backend"] = json!("gpu");
+        let gpu = cli(&d, "run", &q, 3);
+        let counts = &gpu["result"]["coverage"];
+        assert_eq!(*counts, cpu["result"]["coverage"]);
+        assert!(counts["metal"][counter].as_u64().unwrap() > 0);
+        assert!(!d.path().join("out").exists());
+        if counter == "wrong_hits" {
+            a["pairs"].as_array_mut().unwrap().pop();
+        } else {
+            let back = LOW
+                .replace("vn 0 1 0", "vn 0 -1 0")
+                .replace("2/2/1 3/3/1", "3/3/1 2/2/1")
+                .replace("3/3/1 4/4/1", "4/4/1 3/3/1");
+            fs::write(d.path().join("partial.obj"), back).unwrap();
         }
     }
 }

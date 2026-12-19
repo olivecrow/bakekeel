@@ -1,6 +1,8 @@
 # CPU baking measurements
 
-This compares the current source with the source at `v0.1.0-beta.1` (`b0d4075`). Both used Rust 1.94.1, the locked dependencies and a release build on Windows x86-64 MSVC. The CPU was a Ryzen 5 5600X with 12 Rayon workers. No GPU was used. This local comparison on a shared desktop covers the fixtures below. It does not predict every scene.
+This compares CPU optimization commit `ec6e916` with the source at `v0.1.0-beta.1` (`b0d4075`). Both used Rust 1.94.1, the locked dependencies and a release build on Windows x86-64 MSVC. The CPU was a Ryzen 5 5600X with 12 Rayon workers. No GPU was used. This local comparison on a shared desktop covers the fixtures below. It does not predict every scene.
+
+See [CPU vs GPU](gpu.md) for the subsequent Direct3D 11 implementation and new CPU measurements.
 
 ## Time
 

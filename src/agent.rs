@@ -135,6 +135,36 @@ fn response(op: &str, id: Value, r: Result<(Value, Vec<Value>)>) -> (u8, Value) 
 }
 /// Execute a local UTF-8 JSON job, relative to its request directory.
 pub fn job(op: &str, bytes: &[u8], base: &Path, cancel: &AtomicBool) -> (u8, Value) {
+    invoke(
+        op,
+        bytes,
+        base,
+        Run {
+            cancel,
+            #[cfg(bake_gpu)]
+            baker: None,
+        },
+    )
+}
+
+impl Baker {
+    /// Same request and verdict as [job]. The caller controls the lifetime of
+    /// the GPU device. CPU jobs and previews never initialize one.
+    pub fn job(&mut self, op: &str, bytes: &[u8], base: &Path, cancel: &AtomicBool) -> (u8, Value) {
+        invoke(
+            op,
+            bytes,
+            base,
+            Run {
+                cancel,
+                #[cfg(bake_gpu)]
+                baker: Some(self),
+            },
+        )
+    }
+}
+
+fn invoke(op: &str, bytes: &[u8], base: &Path, run: Run<'_>) -> (u8, Value) {
     if bytes.len() as u64 > MAX_JOB_BYTES {
         return response(
             op,
@@ -152,8 +182,12 @@ pub fn job(op: &str, bytes: &[u8], base: &Path, cancel: &AtomicBool) -> (u8, Val
         Value::Null
     };
     let started = Instant::now();
-    let run = std::panic::catch_unwind(|| execute(op, value, base, cancel))
-        .unwrap_or_else(|_| Err(fail(1, "INTERNAL_ERROR", "Unexpected failure during job")));
+    // An in-use device is moved out of the host and drops on unwind. Only
+    // a cleared context can be returned to the caller's Baker.
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        execute(op, value, base, run)
+    }))
+    .unwrap_or_else(|_| Err(fail(1, "INTERNAL_ERROR", "Unexpected failure during job")));
     let (code, mut out) = response(op, id, run);
     if code == 0 || code == 3 {
         out["elapsed_ms"] = json!(started.elapsed().as_millis())
@@ -189,13 +223,18 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
     let op = args.first().map(String::as_str).unwrap_or("");
     let strs: Vec<_> = args.iter().map(String::as_str).collect();
     match strs.as_slice() {
-        ["describe", "--json"] => (
-            0,
-            json!({"tool":"bakekeel","interface_version":1,"version":VERSION,
+        ["describe", "--json"] => {
+            let mut info = json!({"tool":"bakekeel","interface_version":1,"version":VERSION,
             "release_tag":option_env!("KEEL_RELEASE_TAG"),"operations":OPS,"limits":{"request_bytes":MAX_JOB_BYTES},
             "features":["file_jobs","stdin","cpu","full_bake","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
-            "maps":["normal_ts","ao","curvature","thickness"],"platform":{"backend":"cpu","max_axis_px":4096}}),
-        ),
+            "maps":["normal_ts","ao","curvature","thickness"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
+            if cfg!(bake_gpu) {
+                info["features"].as_array_mut().unwrap().push(json!("gpu"));
+                info["platform"]["backends"] = json!(["cpu", "gpu"]);
+                info["platform"]["gpu_api"] = json!("d3d11");
+            }
+            (0, info)
+        }
         ["describe", name, "--schema", "--json"] if OPS.contains(name) => {
             (0, schema::describe(name))
         }

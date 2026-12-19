@@ -41,9 +41,21 @@ pub struct Layout {
     /// L, RGB or RGBA. Invert scalar sources only.
     pub channels: Vec<Channel>,
 }
+/// Explicit execution choice. A requested GPU run never falls back to CPU.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    #[default]
+    Cpu,
+    Gpu,
+}
+
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
+    /// Defaults to CPU. GPU availability is checked at execution time.
+    #[serde(default)]
+    pub backend: Backend,
     #[schemars(length(min = 1, max = 4))]
     pub maps: Vec<Map>,
     /// Unsigned linear PNG bits per channel for all selected maps. Defaults to 8.

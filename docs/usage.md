@@ -54,6 +54,26 @@ A second form consumes PolyKeel BakeHandoff v1 directly. Keep its files in place
 ]}
 ```
 
+## CPU or GPU
+
+`params.backend` accepts `"cpu"` (default) or `"gpu"`. The GPU path handles all four maps and both PNG depths. Check for `gpu` in `describe --json` under `features`. This reports build support. Discovery, planning, dry runs and checks do not open a device. The published v0.1.0-beta.1 executable predates this option.
+
+A GPU run needs the default Windows graphics adapter to support hardware Direct3D 11 feature level 11.0. Each GPU bake launched from the CLI opens its own device. A [Rust batch](#run-a-batch-on-one-gpu-device) can share the device. On a fresh checkout, build from source, then run this example in PowerShell at the repository root.
+
+```powershell
+$job = Get-Content -Raw examples/job.json | ConvertFrom-Json
+$job.params | Add-Member -NotePropertyName backend -NotePropertyValue gpu
+$job.params | Add-Member -NotePropertyName bit_depth -NotePropertyValue 16
+$job.inputs.asset = "examples/bake_input.json"
+$job.output_dir = "out/slab-gpu"
+$job | ConvertTo-Json -Depth 10 | .\target\release\bakekeel.exe run --request - --json
+'{"interface_version":1,"request_id":"verify","inputs":{"result":"out/slab-gpu/keel_result.json"},"params":{}}' | .\target\release\bakekeel.exe check --request - --json
+```
+
+Expect `result.backend` to be `gpu` and `result.gpu_device` to name the adapter. The native manifest stores `params.backend` and `gpu_device`. A missing backend in older results means CPU. Checks accept either kind of result on a CPU-only build.
+
+A failed GPU request returns exit 1 with `GPU_UNAVAILABLE`, `GPU_LIMIT` or `GPU_ERROR` for missing hardware or build support, buffer limits or device errors. To retry on the CPU, set `backend` explicitly to `"cpu"`. No automatic fallback occurs. Driver arithmetic may affect edge cases. Use the CPU for a reference bake. See [timing, memory and output comparisons](gpu.md).
+
 ## PNG precision
 
 Set `params.bit_depth` to the integer `8` (default) or `16`. One setting applies to all files, including grayscale and packed channels. The released v0.1.0-beta.1 package supports 8-bit only. Check for `linear_png16` in `describe --json` before requesting 16-bit.
@@ -114,4 +134,29 @@ Each JSON invocation returns one object and a newline. `request_id` correlates r
 
 ## Rust
 
-Call `bakekeel::job(op, bytes, base, cancel)` with an operation name, UTF-8 request bytes, a base directory and an `&AtomicBool`. It returns the exit code and JSON response. Rust callers constructing `Params` directly must supply `bit_depth` as `8` or `16`. Use a fresh flag per call and set it to true to request cancellation. No editor, GPU, network connection or external service is needed.
+Call `bakekeel::job(op, bytes, base, cancel)` with an operation name, UTF-8 request bytes, a base directory and an `&AtomicBool`. It returns the exit code and JSON response. Use a fresh flag per call and set it to true to request cancellation. Rust callers constructing `Params` directly must supply `bit_depth` as `8` or `16` and `backend` as `Backend::Cpu` or `Backend::Gpu`.
+
+For consecutive jobs, create `let mut baker = bakekeel::Baker::default();` and call `baker.job(op, bytes, base, cancel)` for each request. A successful GPU run can keep the device and shader alive until `drop(baker)` or the end of the scope. Every job reloads inputs, rebuilds geometry, recomputes all samples and releases its buffers. Use `bakekeel::job` for a single call that releases its device on return.
+
+### Run a batch on one GPU device
+
+Use a single `Baker` for all requests. This example takes local job files, resolves inputs relative to each job, prints one reply per job and stops on the first failed job. Set `params.backend` to `"gpu"` in each request and give each a new output directory.
+
+```rust
+use std::{env, fs, io, process::ExitCode, sync::atomic::AtomicBool};
+
+fn main() -> io::Result<ExitCode> {
+    let mut baker = bakekeel::Baker::default();
+    for path in env::args_os().skip(1) {
+        let path = fs::canonicalize(path)?;
+        let request = fs::read(&path)?;
+        let cancel = AtomicBool::new(false);
+        let (code, reply) = baker.job("run", &request, path.parent().unwrap(), &cancel);
+        println!("{reply}");
+        if code != 0 {
+            return Ok(ExitCode::from(code));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+```

@@ -1,6 +1,6 @@
 # BakeKeel design
 
-**Current milestone** — Full High → Low baking of every pair and set. Select normal_ts, ao, curvature and thickness. Pack linear 8- or 16-bit PNGs. See [CPU and memory measurements](docs/performance.md). Compare normal_ts + ao on the fixed 512 px relief tile. The local run met the speed goal. Accuracy gains fell short of the joint threshold. See [verification](docs/verification.md).
+**Current milestone** — Full High → Low baking of every pair and set. Select normal_ts, ao, curvature and thickness. Pack linear 8- or 16-bit PNGs. CPU is the default. Windows builds can offload rasterization and tracing to Direct3D 11. A Rust batch can keep its device open while rebuilding the entire scene on each call. See [CPU vs GPU](docs/gpu.md) and [CPU optimizations](docs/performance.md). The CPU and a reused GPU met the [full bake speed goal](docs/comparison.md) against both tools from 512² through 4096². Accuracy gains fell short of the joint threshold.
 
 ## Later work
 

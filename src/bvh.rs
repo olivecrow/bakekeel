@@ -265,6 +265,49 @@ impl<'a> Tree<'a> {
     }
 }
 
+// Preserve the CPU's traversal and triangle tie order when flattening the
+// separate mesh trees into common GPU buffers.
+#[cfg(bake_gpu)]
+impl Tree<'_> {
+    pub(crate) fn gpu_nodes(
+        &self,
+        root: u32,
+        base: u32,
+    ) -> impl ExactSizeIterator<Item = crate::gpu::Node> {
+        self.nodes.iter().map(move |n| crate::gpu::Node {
+            lo: n.lo.to_array(),
+            skip: root + n.skip,
+            hi: n.hi.to_array(),
+            first: base + n.start,
+            end: base + n.end,
+            axis: n.normals.axis.to_array(),
+            sine: n.normals.sine,
+        })
+    }
+    pub(crate) fn gpu_triangles(&self) -> impl ExactSizeIterator<Item = crate::gpu::Triangle> {
+        self.tri.iter().map(|t| crate::gpu::Triangle {
+            a: t.a.to_array(),
+            group: t.group as u32,
+            e: t.e.to_array(),
+            f: t.f.to_array(),
+        })
+    }
+    pub(crate) fn gpu_normals(&self) -> impl Iterator<Item = [[f32; 3]; 3]> {
+        self.tri
+            .iter()
+            .map(|t| self.mesh.faces[t.index].n.map(|n| n.to_array()))
+    }
+    pub(crate) fn gpu_patches(&self) -> impl ExactSizeIterator<Item = crate::gpu::Patch> {
+        self.patches.iter().map(|p| crate::gpu::Patch {
+            lo: p.lo.to_array(),
+            hi: p.hi.to_array(),
+            sine: p.sine,
+        })
+    }
+}
+#[cfg(bake_gpu)]
+pub(crate) const PATCH_SIZE: u32 = PATCH as u32;
+
 // Traversal order groups spatial neighbours. For each block, bound the
 // elevation of any reachable front-facing AO hit along the mesh cone axis.
 // Every bound is an upper bound. On budget exhaustion use the global cone.

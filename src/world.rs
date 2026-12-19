@@ -27,6 +27,19 @@ impl<'a> World<'a> {
         }
         Self { trees, nodes }
     }
+
+    #[cfg(bake_gpu)]
+    pub(crate) fn gpu_clusters(&self, roots: &[u32]) -> Vec<crate::gpu::Cluster> {
+        self.nodes
+            .iter()
+            .map(|n| crate::gpu::Cluster {
+                lo: n.lo.to_array(),
+                hi: n.hi.to_array(),
+                skip: n.skip as u32,
+                root: n.leaf.map_or(u32::MAX, |i| roots[i]),
+            })
+            .collect()
+    }
 }
 
 fn split(trees: &[Tree], ids: &mut [usize], nodes: &mut Vec<Cluster>) {

@@ -20,3 +20,18 @@ schemars = "1.2"
 blake3 = "1"
 pathdiff = "0.2"
 tempfile = "3"
+
+[features]
+default = ["gpu"]
+gpu = ["dep:windows", "dep:bytemuck"]
+
+[target.'cfg(windows)'.dependencies]
+bytemuck = { version = "1.25", features = ["derive"], optional = true }
+windows = { version = "0.62", optional = true, default-features = false, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+windows = { version = "0.62", optional = true, default-features = false, features = ["Win32_Graphics_Direct3D_Fxc"] }

@@ -16,18 +16,26 @@ The [slab](../examples/job.json) covers 147,456 texels and 589,824 spatial sampl
 
 ## CPU update
 
-See [time, accuracy and memory](performance.md) for the current source. Both PNG depths passed channel packing, inversion, header checks and chart filtering across tile and band boundaries. Twelve additional cases matched legacy 8-bit pixels. Both depths produced identical pixels with one and twelve workers for each case. The new checker also accepts older results without a recorded bit depth.
+See [time, accuracy and memory](performance.md) for CPU commit `ec6e916`. Both PNG depths passed channel packing, inversion, header checks and chart filtering across tile and band boundaries. Twelve additional cases matched legacy 8-bit pixels. Both depths produced identical pixels with one and twelve workers for each case. The new checker also accepts older results without a recorded bit depth.
+
+## GPU update
+
+See [CPU and GPU measurements](gpu.md) for timings, reference errors and memory. The Windows source build exercised both PNG depths, all four maps, packing, projection failures and device reuse with changing inputs. Across 12 additional scenes and sampling configurations, both depths matched CPU coverage and all 84 PNGs. The hardware tests cover grids from 1×1 through 8×8, split rows with 4096 AO rays and empty bands. A Windows console break during a 4K GPU bake returned `CANCELLED` and left no output or staging directory. A CPU-only build verified completed GPU results from both manifest formats. Planning and dry runs do not require hardware.
 
 ## Actual mesh exchange
 
 The [door walkthrough](polykeel.md) with PolyKeel v0.1.0-beta.1 produced two sets and four verified PNGs. A second test unwrapped and packed both parts with UVKeel v1.0.0-beta.1, then rebound their attachments. All 72 corners matched at float32 precision after re-export. With 3 mm cages and 8 mm rear reach, both runs reported zero misses, wrong hits and backfaces. Reducing the rear reach to 5 mm on the repacked input missed 126 handle samples. That job exited 3 with `COVERAGE` and left no output.
 
+The GPU comparison repeated the door export with its original UV attachments. Both the standard bake and a 16-bit version with 3×3 sampling and curvature matched the CPU files and coverage for the door and handle.
+
 ## Reproduce the checks
 
 Run the [example commands](../README.md#bake-the-example) with a fresh destination. From a source checkout run `cargo test --locked --release`, `cargo fmt --check` and `cargo clippy --locked --release --all-targets -- -D warnings`.
 
-The current agent guide used 237 tokens. Local discovery returned 108 tokens (387 UTF-8 bytes) and the source check returned 81 (255 bytes). Measurements used tiktoken 0.14.0, o200k_base and the final newline. Version strings and timings can change these sizes.
+Use `cargo test --locked --release -- --include-ignored` on a machine with a hardware D3D11 adapter to include the two GPU tests. Run `cargo test --locked --release --no-default-features` to test a CPU-only build. Rebuild with `cargo build --locked --release` for the GPU-capable executable.
 
-## Earlier performance comparison
+The current agent guide used 231 tokens with tiktoken 0.14.0, o200k_base and the final newline.
 
-One 512×512 relief tile used tangent normals, AO, 2×2 sampling and 64 AO rays per sample. The earlier full bake through PNG writes was faster in five paired rounds against both TextureCraft 0.7.3 and Steam Substance 3D Painter 7.4.3 on one shared desktop. Average errors were lower, but the joint accuracy threshold was missed against both tools. The interface update reproduced both PNGs byte for byte. The timing comparison was not repeated for this build.
+## Performance against other tools
+
+The [full bake comparison](comparison.md) covers TextureCraft 0.7.3 and Steam Substance 3D Painter 7.4.3. The current CPU and a reused GPU each beat both tools in all five rounds at every tested size. At 512² a fresh GPU missed the paired speed target against TextureCraft. The joint accuracy target remains unmet. The source build matched CPU and GPU files in every round.
