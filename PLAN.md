@@ -15,9 +15,18 @@ One baker handles a complete set, selected assets or a region. Reuse is an indep
 
 Allow prepared files without a modeling tool. PolyKeel is an optional geometry provider. BakeKeel consumes a completed handoff. Compiling geometry does not launch a bake. Keep the geometry selection graph separate from the spatial search for occluders.
 
+## Agent interface target
+
+Adopt the [Keel agent interface v1](https://github.com/olivecrow/worldyard/blob/main/docs/Keel-Agent-Spec.md) when implementation begins. Keep a headless Rust core with a thin `bakekeel` executable. Start with Rust 2024 and a minimum compiler of 1.94.1. A single job runs directly from local files. No editor, SDK, network or MCP registration is required by the design.
+
+- Advertise `plan`, `run` and `check` through `describe --json`. Publish each operation's schemas, side effects, units and resource limits through `describe <op> --schema --json`.
+- Accept the same bounded job through `<op> --request job.json --json` or `--request -`. Validate the request version, paths and revision before writing. Keep `plan` and `check` read-only. Preview changes before a write and reject collisions.
+- Echo the request ID. Return one JSON response on stdout. Keep `ok` for execution and `passed` for validation. Use exit 0 for completion, 1 for runtime failure, 2 for an invalid request and 3 for completed checks with violations. A missing required test cannot pass.
+- Keep images and dense diagnostics in referenced files. A session over stdio is optional. Verify discovery, file and stdin parity, failures, safe writes and the moved-handle comparison before a release. This is a design target only.
+
 ## File contract
 
-Start with triangulated OBJ and explicit metadata or a [PolyKeel v1 exchange](https://github.com/olivecrow/polykeel/blob/v0.1.0-beta.1/docs/exchange.md). Preserve the original files and any completion manifests. The proposed sidecars below are distinct from the existing v1 records.
+Start with triangulated OBJ and explicit metadata or a [PolyKeel v1 exchange](https://github.com/olivecrow/polykeel/blob/9338482deadb54751ea0fef5cd33657d4f3e230a/docs/exchange.md). The [door example](https://github.com/olivecrow/polykeel/tree/9338482deadb54751ea0fef5cd33657d4f3e230a/examples/door) provides actual High, Low and cage inputs through the existing SDK. Preserve the original files and any completion manifests. The proposed sidecars below are distinct from the existing v1 records.
 
 - **`bake_input.json`** — Schema version, stable source and placement IDs, revision, High/Low pairs, optional cages, relative paths and digests. Include units, axes, transform, pivot, triangle order, corner normals, tangent convention, selected UV channel, provenance and corner digest. Describe available neighbors, the search radius and whether coverage is complete.
 - **Request** — Scope, target maps, output profile, resolution, samples, reuse policy, affected-output policy, memory budget and destination. Default to all selected outputs with valid reuse. A plan view identifies reads, writes, stale maps, estimated costs, failures and missing inputs before committing changes.
