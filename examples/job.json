@@ -1,0 +1,16 @@
+{
+  "interface_version": 1, "request_id": "slab-1",
+  "inputs": {"asset": "bake_input.json"}, "output_dir": "out/slab-1",
+  "params": {
+    "maps": ["normal_ts","ao","curvature","thickness"],
+    "resolution_px": [512,512], "normal_y": "+Y",
+    "padding_px": 8, "samples_per_axis": 2,
+    "front_m": 0.004, "rear_m": 0.004,
+    "ao_distance_m": 0.02, "ao_rays": 64,
+    "curvature_radius_m": 0.002, "thickness_range_m": 0.02,
+    "outputs": [
+      {"file":"normal.png","channels":["normal_ts.r","normal_ts.g","normal_ts.b"]},
+      {"file":"mask.png","channels":["ao","curvature","thickness",1]}
+    ]
+  }
+}

@@ -1,0 +1,268 @@
+//! Adapt PolyKeel's local OBJ handoff and verify its v1 identities before
+//! any floating-point conversion or placement. The original handoff stays intact.
+use crate::*;
+use glam::{Mat4, Quat, Vec3};
+use schemars::JsonSchema;
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffInput {
+    pub schema_version: u32,
+    pub handoff: String,
+    pub pairs: Vec<Selection>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub id: String,
+    pub set: String,
+    pub uv_channel: String,
+    pub uv_proof: Option<Proof>,
+}
+#[derive(Deserialize)]
+struct Placement {
+    translation: [f32; 3],
+    rotation: [f32; 4],
+    scale: [f32; 3],
+}
+fn bad() -> Failure {
+    reject("HANDOFF", "Invalid, stale or incomplete BakeHandoff v1")
+}
+fn text(v: &Value) -> Result<&str> {
+    v.as_str().filter(|x| !x.is_empty()).ok_or_else(bad)
+}
+fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
+    if !Path::new(name).components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return Err(bad());
+    }
+    let p = root.join(name).canonicalize().map_err(input_error)?;
+    if !p.starts_with(root) {
+        return Err(bad());
+    }
+    Ok(p)
+}
+pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) -> Result<Asset> {
+    let doc: Value = json_input::parse(bytes, "inputs.asset")?;
+    if doc.get("handoff").is_none() {
+        return serde_json::from_value(doc).map_err(|e| invalid("INVALID_ASSET", e));
+    }
+    let spec: HandoffInput =
+        serde_json::from_value(doc).map_err(|e| invalid("INVALID_ASSET", e))?;
+    let path = resolve(root, &spec.handoff)?;
+    let bytes = fs::read(&path).map_err(input_error)?;
+    inputs.insert(path.clone(), sha(&bytes));
+    let base = path.parent().ok_or_else(bad)?;
+    let h: Value = json_input::parse(&bytes, "handoff").map_err(|_| bad())?;
+    let records = h["pairs"].as_array().ok_or_else(bad)?;
+    if spec.schema_version != 1
+        || h["kind"] != "bake_handoff"
+        || h["schema_version"] != 1
+        || records.len() != spec.pairs.len()
+        || h["coordinates"] != json!({"unit":"m","up":"+Y","forward":"+Z","handedness":"RH"})
+    {
+        return Err(bad());
+    }
+    text(&h["asset_id"])?;
+    let mut selections: BTreeMap<_, _> =
+        spec.pairs.into_iter().map(|s| (s.id.clone(), s)).collect();
+    let mut pairs = vec![];
+    for r in records {
+        let s = selections.remove(text(&r["pair_id"])?).ok_or_else(bad)?;
+        text(&r["part_id"])?;
+        if r["pivot"] != "preserve"
+            || !r["id_mapping"].is_object()
+            || !matches!(
+                text(&r["low_poly"]["uv_binding_status"])?,
+                "attached" | "none" | "derived"
+            )
+        {
+            return Err(bad());
+        }
+        let mut file = |key: &str| -> Result<(String, String)> {
+            let obj = &r[key];
+            let name = text(&obj["path"])?;
+            let path = resolve(base, name)?;
+            let bytes = fs::read(&path).map_err(input_error)?;
+            if let Some(list) = h["extensions"].get("outputs") {
+                let mut matches = list
+                    .as_array()
+                    .ok_or_else(bad)?
+                    .iter()
+                    .filter(|o| o["path"] == name);
+                let out = matches.next().ok_or_else(bad)?;
+                if matches.next().is_some()
+                    || out["bytes"] != bytes.len()
+                    || (out.get("blake3").is_none() && out.get("sha256").is_none())
+                    || out
+                        .get("blake3")
+                        .is_some_and(|d| *d != blake3::hash(&bytes).to_hex().as_str())
+                    || out.get("sha256").is_some_and(|d| *d != sha(&bytes))
+                {
+                    return Err(bad());
+                }
+            }
+            let digest = sha(&bytes);
+            inputs.insert(path.clone(), digest.clone());
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| bad())?
+                .to_str()
+                .ok_or_else(bad)?
+                .to_string();
+            Ok((relative, digest))
+        };
+        let (low, low_sha) = file("low_poly")?;
+        let (high, high_sha) = file("high_poly")?;
+        let (cage, cage_sha) = if r.get("cage").is_some() {
+            if r["cage"]["source"] != "low_poly"
+                || r["cage"]["topology_hash"] != r["low_poly"]["topology_hash"]
+            {
+                return Err(bad());
+            }
+            let (p, h) = file("cage")?;
+            (Some(p), Some(h))
+        } else {
+            (None, None)
+        };
+        let transform = if let Some(m) = r["extensions"].get("transform") {
+            let tr: Placement = serde_json::from_value(m.clone()).map_err(|_| bad())?;
+            let rot = Quat::from_array(tr.rotation);
+            if !rot.is_normalized() {
+                return Err(bad());
+            }
+            Some(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::from(tr.scale),
+                    rot,
+                    Vec3::from(tr.translation),
+                )
+                .transpose()
+                .to_cols_array_2d(),
+            )
+        } else {
+            None
+        };
+        for (name, key) in [(&high, "high_poly"), (&low, "low_poly")] {
+            let bytes = fs::read(root.join(name)).map_err(input_error)?;
+            if sha(&bytes) != inputs[&root.join(name)] {
+                return Err(bad());
+            }
+            let (top, geo) = identities(&bytes)?;
+            if r[key]["topology_hash"] != top || r[key]["geometry_hash"] != geo {
+                return Err(bad());
+            }
+        }
+        pairs.push(Pair {
+            id: s.id,
+            set: s.set,
+            uv_channel: s.uv_channel,
+            uv_proof: s.uv_proof,
+            high,
+            low,
+            cage,
+            transform,
+            high_sha256: Some(high_sha),
+            low_sha256: Some(low_sha),
+            cage_sha256: cage_sha,
+            materials: serde_json::from_value(r["material_slots"].clone()).map_err(|_| bad())?,
+        });
+    }
+    Ok(Asset {
+        schema_version: 1,
+        unit: "m".into(),
+        up: "+Y".into(),
+        forward: "+Z".into(),
+        handedness: "RH".into(),
+        pairs,
+    })
+}
+fn identities(bytes: &[u8]) -> Result<(String, String)> {
+    let mut positions = vec![];
+    let mut indices = vec![];
+    for s in std::str::from_utf8(bytes).map_err(|_| bad())?.lines() {
+        let mut fields = s.split('#').next().unwrap().split_whitespace();
+        match fields.next() {
+            Some("v") => {
+                for c in fields {
+                    let x = c.parse::<f64>().map_err(|_| bad())?;
+                    if !x.is_finite() {
+                        return Err(bad());
+                    }
+                    positions.push(if x == 0. { 0. } else { x });
+                }
+            }
+            Some("f") => {
+                for c in fields {
+                    indices.push(
+                        c.split('/')
+                            .next()
+                            .unwrap()
+                            .parse::<u32>()
+                            .map_err(|_| bad())?
+                            .checked_sub(1)
+                            .ok_or_else(bad)?,
+                    )
+                }
+            }
+            _ => (),
+        }
+    }
+    let hash = |kind: &str| {
+        let mut h = blake3::Hasher::new();
+        h.update(format!("TriMesh/{kind}/v1").as_bytes());
+        for n in [positions.len(), indices.len()] {
+            h.update(&((n / 3) as u64).to_le_bytes());
+        }
+        for i in &indices {
+            h.update(&i.to_le_bytes());
+        }
+        if kind == "geometry" {
+            for x in &positions {
+                h.update(&x.to_le_bytes());
+            }
+        }
+        format!("blake3:{}", h.finalize().to_hex())
+    };
+    Ok((hash("topology"), hash("geometry")))
+}
+#[test]
+fn verified_handoff() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut h = json!({"schema_version":1,"kind":"bake_handoff","asset_id":"slab","coordinates":{"unit":"m","up":"+Y","forward":"+Z","handedness":"RH"},
+        "pairs":[{"part_id":"slab","pair_id":"p","pivot":"preserve","id_mapping":{"steel":"steel"},"material_slots":["steel"],"extensions":{"transform":{"translation":[0,0,0],"scale":[1,1,1],"rotation":[0,0,0,1]}}}],"extensions":{"outputs":[]}});
+    for (name, key, bytes) in [
+        (
+            "low.obj",
+            "low_poly",
+            include_bytes!("../examples/low.obj").as_slice(),
+        ),
+        (
+            "high.obj",
+            "high_poly",
+            include_bytes!("../examples/high.obj").as_slice(),
+        ),
+    ] {
+        fs::write(root.join(name), bytes).unwrap();
+        let (top, geo) = identities(bytes).unwrap();
+        h["pairs"][0][key] = json!({"path":name,"geometry_hash":geo,"topology_hash":top});
+        h["extensions"]["outputs"].as_array_mut().unwrap().push(
+            json!({"path":name,"bytes":bytes.len(),"blake3":blake3::hash(bytes).to_hex().as_str()}),
+        );
+    }
+    h["pairs"][0]["low_poly"]["uv_binding_status"] = json!("none");
+    let input = json!({"schema_version":1,"handoff":"provider.json","pairs":[{"id":"p","set":"metal","uv_channel":"uv0"}]});
+    fs::write(root.join("provider.json"), h.to_string()).unwrap();
+    fs::write(root.join("bake_input.json"), input.to_string()).unwrap();
+    let q = include_bytes!("../examples/job.json");
+    let flag = AtomicBool::new(false);
+    let r = job("plan", q, &root, &flag);
+    assert_eq!(r.0, 0, "{}", r.1);
+    h["pairs"][0]["low_poly"]["geometry_hash"] = "stale".into();
+    fs::write(root.join("provider.json"), h.to_string()).unwrap();
+    assert_eq!(job("plan", q, &root, &flag).0, 3);
+}

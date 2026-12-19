@@ -1,0 +1,430 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    sync::atomic::AtomicBool,
+};
+use tempfile::TempDir;
+const LOW: &str = include_str!("../examples/low.obj");
+const HIGH: &str = include_str!("../examples/high.obj");
+fn setup() -> (TempDir, Value, Value) {
+    let d = tempfile::tempdir().unwrap();
+    let asset: Value = serde_json::from_str(include_str!("../examples/bake_input.json")).unwrap();
+    let mut q: Value = serde_json::from_str(include_str!("../examples/job.json")).unwrap();
+    q["params"]["resolution_px"] = json!([32, 32]);
+    q["params"]["padding_px"] = json!(3);
+    q["output_dir"] = json!("out");
+    for (path, data) in [
+        ("low.obj", LOW),
+        ("high.obj", HIGH),
+        ("bake_input.json", &asset.to_string()),
+    ] {
+        fs::write(d.path().join(path), data).unwrap()
+    }
+    (d, asset, q)
+}
+fn command(d: &Path, args: &[&str], input: &str, status: i32) -> Value {
+    let mut proc = Command::new(env!("CARGO_BIN_EXE_bakekeel"))
+        .args(args)
+        .current_dir(d)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    proc.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = proc.wait_with_output().unwrap();
+    let s = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(s.lines().count(), 1);
+    assert_eq!(out.status.code(), Some(status), "{s}");
+    serde_json::from_str(&s).unwrap()
+}
+fn cli(d: &TempDir, op: &str, q: &Value, status: i32) -> Value {
+    let r = command(
+        d.path(),
+        &[op, "--request", "-", "--json"],
+        &q.to_string(),
+        status,
+    );
+    assert_eq!(r["request_id"], q["request_id"]);
+    assert_eq!(r["ok"], matches!(status, 0 | 3));
+    assert_eq!(
+        r["passed"],
+        if status == 0 {
+            json!(true)
+        } else if status == 3 {
+            json!(false)
+        } else {
+            Value::Null
+        }
+    );
+    r
+}
+fn verify(path: &str) -> Value {
+    json!({"interface_version":1,"request_id":"verify","inputs":{"result":format!("{path}/bake_result.json")},"params":{}})
+}
+fn bake(d: &TempDir, q: &mut Value, dir: &str) {
+    q["output_dir"] = json!(dir);
+    cli(d, "run", q, 0);
+    cli(d, "check", &verify(dir), 0);
+}
+fn read(d: &TempDir, path: &str) -> Vec<u8> {
+    let mut r = png::Decoder::new(std::io::BufReader::new(
+        fs::File::open(d.path().join(path)).unwrap(),
+    ))
+    .read_info()
+    .unwrap();
+    let mut buf = vec![0; r.output_buffer_size().unwrap()];
+    r.next_frame(&mut buf).unwrap();
+    buf
+}
+fn asset(d: &TempDir, a: &Value) {
+    fs::write(d.path().join("bake_input.json"), a.to_string()).unwrap()
+}
+fn basic(q: &mut Value, maps: Value) {
+    q["params"]["maps"] = maps;
+    q["params"].as_object_mut().unwrap().remove("outputs");
+}
+#[test]
+fn discovery_and_recovery() {
+    let (d, _, mut q) = setup();
+    let r = command(d.path(), &["describe", "--json"], "", 0);
+    assert_eq!(r["operations"], json!(["plan", "run", "check"]));
+    assert_eq!(r["release_tag"], json!(option_env!("KEEL_RELEASE_TAG")));
+    for op in ["plan", "run", "check"] {
+        let r = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
+        for k in ["request_schema", "result_schema"] {
+            assert_eq!(
+                r[k]["$schema"],
+                "https://json-schema.org/draft/2020-12/schema"
+            )
+        }
+    }
+    assert!(command(d.path(), &["nope", "--json"], "", 2)["operation"].is_null());
+    assert_eq!(
+        cli(
+            &d,
+            "run",
+            &json!({"interface_version":7,"request_id":"bad"}),
+            2
+        )["error"]["code"],
+        "UNSUPPORTED_VERSION"
+    );
+    for key in ["region", "reuse", "parts", "dirty_rect", "padding_pz"] {
+        let mut bad = q.clone();
+        bad["params"][key] = json!(true);
+        cli(&d, "run", &bad, 2);
+    }
+    let mut bad = q.clone();
+    bad["inputs"]["asset"] = json!("absent.json");
+    assert_eq!(
+        cli(&d, "check", &bad, 2)["error"]["code"],
+        "INPUT_NOT_FOUND"
+    );
+    cli(&d, "check", &q, 0);
+    cli(&d, "plan", &q, 0);
+    q["dry_run"] = json!(true);
+    cli(&d, "run", &q, 0);
+    assert!(!d.path().join("out").exists());
+    q["dry_run"] = json!(false);
+    let (code, r) = bakekeel::job(
+        "run",
+        q.to_string().as_bytes(),
+        d.path(),
+        &AtomicBool::new(true),
+    );
+    assert_eq!(code, 1);
+    assert_eq!(r["error"]["code"], "CANCELLED");
+    assert!(!d.path().join("out").exists());
+    fs::write(d.path().join("job.json"), q.to_string()).unwrap();
+    let a = command(d.path(), &["run", "--request", "job.json", "--json"], "", 0);
+    cli(&d, "check", &verify("out"), 0);
+    let hash = fs::read(d.path().join("out/bake_result.json")).unwrap();
+    cli(&d, "run", &q, 2);
+    cli(&d, "plan", &q, 3);
+    assert_eq!(
+        hash,
+        fs::read(d.path().join("out/bake_result.json")).unwrap()
+    );
+    q["output_dir"] = json!("stdin");
+    let b = cli(&d, "run", &q, 0);
+    assert_eq!(a["request_id"], b["request_id"]);
+    assert_eq!(a["result"]["coverage"], b["result"]["coverage"]);
+    assert_eq!(a["artifacts"][0], b["artifacts"][0]);
+    cli(&d, "check", &verify("stdin"), 0);
+    fs::write(d.path().join("high.obj"), format!("{HIGH}\n")).unwrap();
+    assert_eq!(
+        cli(&d, "check", &verify("out"), 3)["diagnostics"][0]["code"],
+        "INPUT_DRIFT"
+    );
+    fs::write(d.path().join("high.obj"), HIGH).unwrap();
+    fs::write(d.path().join("out/metal/mask.png"), "broken").unwrap();
+    assert_eq!(
+        cli(&d, "check", &verify("out"), 3)["diagnostics"][0]["code"],
+        "CORRUPT_OUTPUT"
+    );
+    fs::remove_file(d.path().join("out/metal/mask.png")).unwrap();
+    assert_eq!(
+        cli(&d, "check", &verify("out"), 1)["error"]["code"],
+        "CHECK_INCOMPLETE"
+    );
+}
+#[test]
+fn packed_channels_and_metric_slab() {
+    let (d, _, mut q) = setup();
+    bake(&d, &mut q, "packed");
+    for name in ["normal_ts", "ao", "curvature", "thickness"] {
+        basic(&mut q, json!([name]));
+        bake(&d, &mut q, name);
+    }
+    basic(&mut q, json!(["normal_ts", "ao"]));
+    bake(&d, &mut q, "both");
+    let n = read(&d, "normal_ts/metal/normal_ts.png");
+    let ao = read(&d, "ao/metal/ao.png");
+    let c = read(&d, "curvature/metal/curvature.png");
+    let t = read(&d, "thickness/metal/thickness.png");
+    assert_eq!(n, read(&d, "packed/metal/normal.png"));
+    assert_eq!(n, read(&d, "both/metal/normal_ts.png"));
+    assert_eq!(ao, read(&d, "both/metal/ao.png"));
+    let mask = read(&d, "packed/metal/mask.png");
+    for i in 0..1024 {
+        assert_eq!(mask[i * 4..i * 4 + 4], [ao[i], c[i], t[i], 255])
+    }
+    let center = 16 * 32 + 16;
+    assert_eq!(ao[center], 255);
+    assert_eq!(c[center], 128);
+    assert!(t[center].abs_diff(128) <= 1);
+    assert_eq!(n[center * 3 + 2], 255);
+    assert_eq!(ao[0], 0);
+    assert_eq!(ao[16 * 32 + 1], 255);
+    q["params"]["outputs"] = json!([{"file":"mix.png","channels":[{"source":"ao","invert":true},"normal_ts.b",0,"normal_ts.r"]}]);
+    bake(&d, &mut q, "mix");
+    let mix = read(&d, "mix/metal/mix.png");
+    for i in 0..1024 {
+        assert_eq!(
+            mix[i * 4..i * 4 + 4],
+            [255 - ao[i], n[i * 3 + 2], 0, n[i * 3]]
+        )
+    }
+}
+#[test]
+fn validation() {
+    let (d, mut a, mut q) = setup();
+    for layout in [
+        json!([]),
+        json!([{"file":"a.png","channels":[0,1]}]),
+        json!([{"file":"../file.png","channels":["ao"]}]),
+        json!([{"file":"a.png","channels":["ao"]},{"file":"A.png","channels":["ao"]}]),
+        json!([{"file":"a.png","channels":["ao",2,1]}]),
+        json!([{"file":"a.png","channels":["ao",{"source":"normal_ts.g","invert":true},1]}]),
+    ] {
+        q["params"]["outputs"] = layout;
+        cli(&d, "plan", &q, 2);
+    }
+    basic(&mut q, json!([]));
+    cli(&d, "run", &q, 2);
+    basic(&mut q, json!(["thickness"]));
+    fs::write(d.path().join("high.obj"), LOW).unwrap();
+    assert_eq!(
+        cli(&d, "run", &q, 3)["diagnostics"][0]["code"],
+        "OPEN_SHELL"
+    );
+    basic(&mut q, json!(["normal_ts"]));
+    for low in [
+        LOW.replace("0.125", "-0.01"),
+        LOW.replace("0.125", "0.01"),
+        LOW.replace("0.125", "0.875"),
+        LOW.replace("4/4/1", "4/2/1"),
+    ] {
+        fs::write(d.path().join("low.obj"), low).unwrap();
+        cli(&d, "run", &q, 3);
+    }
+    fs::write(d.path().join("low.obj"), LOW).unwrap();
+    a["pairs"][0]["uv_channel"] = json!("bake_uv");
+    asset(&d, &a);
+    cli(&d, "plan", &q, 3);
+    a["pairs"][0]["uv_channel"] = json!("uv0");
+    a["pairs"][0]["cage"] = json!("cage.obj");
+    asset(&d, &a);
+    fs::write(
+        d.path().join("cage.obj"),
+        LOW.replace(" 0 0.05", " 0.01 0.05")
+            .replace(" 0 -0.05", " 0.01 -0.05")
+            .replace("1/1/1 2/2/1 3/3/1", "2/2/1 3/3/1 1/1/1"),
+    )
+    .unwrap();
+    cli(&d, "plan", &q, 3);
+    fs::write(
+        d.path().join("cage.obj"),
+        LOW.replace(" 0 0.05", " 0.01 0.05")
+            .replace(" 0 -0.05", " 0.01 -0.05"),
+    )
+    .unwrap();
+    bake(&d, &mut q, "cage");
+    a["pairs"][0]["low_sha256"] = json!("stale");
+    asset(&d, &a);
+    cli(&d, "plan", &q, 3);
+}
+
+#[test]
+fn paired_occlusion_and_failures() {
+    let (d, mut a, mut q) = setup();
+    basic(&mut q, json!(["ao"]));
+    let mut lid = a["pairs"][0].clone();
+    lid["id"] = json!("lid");
+    lid["set"] = json!("top");
+    lid["transform"] = json!([[1, 0, 0, 0], [0, -1, 0, 0.008], [0, 0, 1, 0], [0, 0, 0, 1]]);
+    a["pairs"].as_array_mut().unwrap().push(lid);
+    asset(&d, &a);
+    bake(&d, &mut q, "closed");
+    for name in ["metal", "top"] {
+        let value = read(&d, &format!("closed/{name}/ao.png"))[16 * 32 + 16];
+        assert!(value > 50 && value < 200, "{value}")
+    }
+    let wrong = LOW.replace("f 1/1/1 3/3/1 4/4/1", "");
+    fs::write(d.path().join("offset.obj"), wrong).unwrap();
+    a["pairs"][0]["high"] = json!("offset.obj");
+    a["pairs"][1]["transform"] = Value::Null;
+    asset(&d, &a);
+    q["output_dir"] = json!("failure");
+    let r = cli(&d, "run", &q, 3);
+    assert!(
+        r["result"]["coverage"]["metal"]["wrong_hits"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(!d.path().join("failure").exists());
+    a["pairs"].as_array_mut().unwrap().pop();
+    a["pairs"][0]["high"] = json!("back.obj");
+    asset(&d, &a);
+    fs::write(
+        d.path().join("back.obj"),
+        LOW.replace("vn 0 1 0", "vn 0 -1 0")
+            .replace("2/2/1 3/3/1", "3/3/1 2/2/1")
+            .replace("3/3/1 4/4/1", "4/4/1 3/3/1"),
+    )
+    .unwrap();
+    let r = cli(&d, "run", &q, 3);
+    assert!(
+        r["result"]["coverage"]["metal"]["backfaces"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    fs::write(
+        d.path().join("back.obj"),
+        LOW.replace("f 1/1/1 3/3/1 4/4/1", ""),
+    )
+    .unwrap();
+    let r = cli(&d, "run", &q, 3);
+    assert!(r["result"]["coverage"]["metal"]["misses"].as_u64().unwrap() > 0);
+}
+#[test]
+fn mirrored_slope_and_green_flip() {
+    let (d, _, mut q) = setup();
+    basic(&mut q, json!(["normal_ts", "ao"]));
+    q["params"]["front_m"] = json!(0.05);
+    q["params"]["rear_m"] = json!(0.05);
+    q["params"]["padding_px"] = json!(1);
+    let slope = "v -0.05 -0.025 0.05\nv 0.05 0.005 0.05\nv 0.05 0.025 -0.05\nv -0.05 -0.005 -0.05\nf 1 2 3\nf 1 3 4";
+    fs::write(d.path().join("high.obj"), slope).unwrap();
+    let low = "v -0.05 0 0.05\nv 0 0 0.05\nv 0 0 -0.05\nv -0.05 0 -0.05\nv 0.05 0 0.05\nv 0.05 0 -0.05\nvt 0.125 0.125\nvt 0.4375 0.125\nvt 0.4375 0.875\nvt 0.125 0.875\nvt 0.875 0.125\nvt 0.5625 0.125\nvt 0.5625 0.875\nvt 0.875 0.875\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\nf 2/5 5/6 6/7\nf 2/5 6/7 3/8";
+    fs::write(d.path().join("low.obj"), low).unwrap();
+    for (name, sign) in [("+Y", 1.), ("-Y", -1.)] {
+        q["params"]["normal_y"] = json!(name);
+        bake(&d, &mut q, name);
+        let n = read(&d, &format!("{name}/metal/normal_ts.png"));
+        let ao = read(&d, &format!("{name}/metal/ao.png"));
+        for x in [8, 22] {
+            let i = 16 * 32 + x;
+            assert_eq!(ao[i], 255);
+            let actual =
+                glam::Vec3::from_array([0, 1, 2].map(|j| n[3 * i + j] as f32 / 127.5 - 1.))
+                    .normalize();
+            let expected =
+                glam::Vec3::new(if x == 8 { -0.3 } else { 0.3 }, -0.2 * sign, 1.).normalize();
+            assert!(actual.dot(expected) > 1f32.to_radians().cos(), "{actual}");
+        }
+    }
+}
+
+#[test]
+fn cancellation_after_staging() {
+    use std::{
+        sync::atomic::Ordering,
+        thread,
+        time::{Duration, Instant},
+    };
+    let (d, _, mut q) = setup();
+    q["params"]["resolution_px"] = json!([512, 512]);
+    q["params"]["samples_per_axis"] = json!(4);
+    let flag = AtomicBool::new(false);
+    let bytes = q.to_string();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| bakekeel::job("run", bytes.as_bytes(), d.path(), &flag));
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !fs::read_dir(d.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".bakekeel-")
+        }) {
+            assert!(Instant::now() < limit && !worker.is_finished());
+            thread::yield_now();
+        }
+        flag.store(true, Ordering::SeqCst);
+        let (code, reply) = worker.join().unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(reply["error"]["code"], "CANCELLED");
+    });
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn signed_bend_and_named_uv() {
+    use sha2::{Digest, Sha256};
+    let (d, mut a, mut q) = setup();
+    basic(&mut q, json!(["curvature"]));
+    q["params"]["curvature_radius_m"] = json!(0.01);
+    let digest = format!("{:x}", Sha256::digest(LOW.as_bytes()));
+    let coords = json!([
+        [0.125, 0.125],
+        [0.875, 0.125],
+        [0.875, 0.875],
+        [0.125, 0.125],
+        [0.875, 0.875],
+        [0.125, 0.875]
+    ]);
+    a["pairs"][0]["uv_channel"] = json!("bake_uv");
+    a["pairs"][0]["uv_proof"] = json!({"channel":"bake_uv","low_sha256":digest,"corners":coords});
+    asset(&d, &a);
+    for (name, height) in [("convex", 0.003), ("concave", -0.003)] {
+        let high = format!(
+            "v -0.05 0 0.05\nv 0 {height} 0.05\nv 0 {height} -0.05\nv -0.05 0 -0.05\nv 0.05 0 0.05\nv 0.05 0 -0.05\nf 1 2 3\nf 1 3 4\nf 2 5 6\nf 2 6 3"
+        );
+        fs::write(d.path().join("high.obj"), high).unwrap();
+        bake(&d, &mut q, name);
+        let value = read(&d, &format!("{name}/metal/curvature.png"))[16 * 32 + 16];
+        assert!(
+            if height > 0. {
+                value > 128
+            } else {
+                value < 127
+            },
+            "{value}"
+        );
+    }
+    a["pairs"][0]["uv_proof"]["corners"][1][1] = json!(0.2);
+    asset(&d, &a);
+    assert_eq!(
+        cli(&d, "check", &q, 3)["diagnostics"][0]["code"],
+        "UV_PROOF"
+    );
+}

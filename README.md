@@ -1,35 +1,37 @@
 # BakeKeel
 
-**Design only · Private · MIT**
+**v0.1.0-beta.1 · Windows x86-64 · JSON CLI and Rust library · MIT**
 
-BakeKeel is a proposed texture baker for transferring detail from high-resolution models to game meshes. A finished door should keep the same surface detail whether it is baked in isolation or as part of a street.
+[Agent quick start](AGENT.md) · [Usage and formats](docs/usage.md) · [PolyKeel example](docs/polykeel.md) · [Verification](docs/verification.md)
 
-The first design case is a moving handle. Its metal detail stays the same while the shadow on the door moves. The baker should reuse the handle’s local maps, clear the old occlusion and compute the new one. That result must agree with a clean full bake.
+BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Choose tangent normals, ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set on the CPU.
 
-[Read the design and acceptance criteria](PLAN.md)
+## Bake the example
 
-This repository contains two documents. There is no executable, installation procedure or published package. All filenames and behaviors in the plan are proposals.
+Download the [Windows x64 ZIP](https://github.com/olivecrow/bakekeel/releases/download/v0.1.0-beta.1/BakeKeel-v0.1.0-beta.1-windows-x86_64.zip) and compare its SHA-256 with [SHA256SUMS.txt](https://github.com/olivecrow/bakekeel/releases/download/v0.1.0-beta.1/SHA256SUMS.txt). Extract into a new folder. In PowerShell from that folder, run
 
-## License
+```powershell
+.\bakekeel.exe describe --json
+.\bakekeel.exe plan --request examples/job.json --json
+.\bakekeel.exe run --request examples/job.json --json
+.\bakekeel.exe check --request examples/verify.json --json
+```
 
-MIT License
+Expect exit 0, `passed:true` and two verified 512×512 textures under `examples/out/slab-1/metal`.
 
-Copyright (c) 2026 olivecrow
+| File | Channels |
+| --- | --- |
+| `normal.png` | Tangent-space XYZ encoded in RGB, +Y green |
+| `mask.png` | Red AO, green curvature, blue thickness, opaque alpha |
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Edit [job.json](examples/job.json) to select maps or change packing. Choose a fresh `output_dir` and update [verify.json](examples/verify.json) for each run.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+## Input limits
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Use triangulated OBJ files and a unique, unstacked 0–1 UV layout per set. A PolyKeel handoff can supply the High, Low and optional cage. Named channels need verified corner UVs. This beta recomputes each full set and writes linear 8-bit PNGs up to 4096×4096. The [roadmap](PLAN.md) separates future regional baking from the shipped operations.
+
+## Build from source
+
+Use Rust 1.94.1 or later and a native C toolchain. Run `cargo build --release --locked`. Substitute `.\target\release\bakekeel.exe` in the commands above.
+
+[MIT license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

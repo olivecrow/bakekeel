@@ -1,0 +1,3 @@
+{"schema_version":1,"unit":"m","up":"+Y","forward":"+Z","handedness":"RH","pairs":[
+  {"id":"slab","set":"metal","high":"high.obj","low":"low.obj","uv_channel":"uv0","materials":["steel"]}
+]}

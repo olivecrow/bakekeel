@@ -1,8 +1,12 @@
 # BakeKeel design
 
-**Status** — Proposal. No implementation or measured performance claims.
+**Current milestone** — Full High → Low baking of every pair and set. Select normal_ts, ao, curvature and thickness. Pack linear 8-bit PNGs. Compare normal_ts + ao on the fixed 512 px relief tile. The local run met the speed goal. Accuracy gains fell short of the joint threshold. See [verification](docs/verification.md).
 
-## Scope and ownership
+## Later work
+
+The broader design below is deferred. No region filters, reuse, incremental writes or streaming in this milestone.
+
+### Scope and ownership
 
 One baker handles a complete set, selected assets or a region. Reuse is an independent choice. For example, a complete city request may reuse all unchanged maps, and a single selected door may be baked from scratch. Initially the smallest writable unit is a part or independent texture set.
 
@@ -15,18 +19,13 @@ One baker handles a complete set, selected assets or a region. Reuse is an indep
 
 Allow prepared files without a modeling tool. PolyKeel is an optional geometry provider. BakeKeel consumes a completed handoff. Compiling geometry does not launch a bake. Keep the geometry selection graph separate from the spatial search for occluders.
 
-## Agent interface target
+### Agent interface
 
-Adopt the [Keel agent interface v1](https://github.com/olivecrow/worldyard/blob/main/docs/Keel-Agent-Spec.md) when implementation begins. Keep a headless Rust core with a thin `bakekeel` executable. Start with Rust 2024 and a minimum compiler of 1.94.1. A single job runs directly from local files. No editor, SDK, network or MCP registration is required by the design.
+Keep the [Keel v1 commands](docs/usage.md) stable. Extend requests only with explicit capabilities and preserve complete manifests, source integrity and cancellation. Evaluate any future local bake against a clean full run.
 
-- Advertise `plan`, `run` and `check` through `describe --json`. Publish each operation's schemas, side effects, units and resource limits through `describe <op> --schema --json`.
-- Accept the same bounded job through `<op> --request job.json --json` or `--request -`. Validate the request version, paths and revision before writing. Keep `plan` and `check` read-only. Preview changes before a write and reject collisions.
-- Echo the request ID. Return one JSON response on stdout. Keep `ok` for execution and `passed` for validation. Use exit 0 for completion, 1 for runtime failure, 2 for an invalid request and 3 for completed checks with violations. A missing required test cannot pass.
-- Keep images and dense diagnostics in referenced files. A session over stdio is optional. Verify discovery, file and stdin parity, failures, safe writes and the moved-handle comparison before a release. This is a design target only.
+### File contract
 
-## File contract
-
-Start with triangulated OBJ and explicit metadata or a [PolyKeel v1 exchange](https://github.com/olivecrow/polykeel/blob/9338482deadb54751ea0fef5cd33657d4f3e230a/docs/exchange.md). The [door example](https://github.com/olivecrow/polykeel/tree/9338482deadb54751ea0fef5cd33657d4f3e230a/examples/door) provides actual High, Low and cage inputs through the existing SDK. Preserve the original files and any completion manifests. The proposed sidecars below are distinct from the existing v1 records.
+The [current file contract](docs/usage.md#geometry) accepts triangulated OBJ or a PolyKeel BakeHandoff v1 descriptor. The extensions below are proposals. Preserve the original files and completion metadata.
 
 - **`bake_input.json`** — Schema version, stable source and placement IDs, revision, High/Low pairs, optional cages, relative paths and digests. Include units, axes, transform, pivot, triangle order, corner normals, tangent convention, selected UV channel, provenance and corner digest. Describe available neighbors, the search radius and whether coverage is complete.
 - **Request** — Scope, target maps, output profile, resolution, samples, reuse policy, affected-output policy, memory budget and destination. Default to all selected outputs with valid reuse. A plan view identifies reads, writes, stale maps, estimated costs, failures and missing inputs before committing changes.
@@ -34,7 +33,7 @@ Start with triangulated OBJ and explicit metadata or a [PolyKeel v1 exchange](ht
 
 Check the selected channel against actual face corners. The external binding flag alone tells little about authored UVs. A local OBJ may contain only the first channel. Decline ambiguous, preview-only or stale mappings. Reject non-finite values, incorrect axes or scale, lost corners, unrelated cage topology, unintended overlap, zero-area UV triangles and missing margin. Report which samples failed. Stacked islands can share a result only if their required values agree.
 
-## Projection and maps
+### Projection and maps
 
 Use a deterministic CPU reference. Rasterize final Low triangles into tiles, reconstruct positions and the tangent frame, then cast from the cage or configured front and rear distances. Restrict the primary hit to matching High geometry. Respect negative and nonuniform scale. Keep hit IDs, distance and barycentric coordinates for reuse. Classify misses, backfaces and wrong-surface hits before filtering or padding. Preserve a validity mask through dilation and mip checks.
 
@@ -49,7 +48,7 @@ Use a deterministic CPU reference. Rasterize final Low triangles into tiles, rec
 
 A High material channel is needed only by maps that read it. Keep the master normal and linear masks separate. Treat channel packing, Y orientation and engine presets as output conversions.
 
-## Selection and invalidation
+### Selection and invalidation
 
 For the door example, move the handle at fixed scale. Include both its old and new bounds when identifying receivers. Read nearby geometry without granting permission to overwrite it. Default `include_affected` to false and list stale neighboring outputs. When enabled, show the expanded write set before the bake.
 
@@ -65,17 +64,17 @@ Search from conservative receiver and cage bounds expanded by the map radius and
 
 Hash the actual inputs, including UVs, normals, materials and transforms where relevant. Derive random samples from stable output identity, pixel and sample index. Tile order and worker count must not change the result. Consider partial atlas writes only with reliable pixel ownership, old and new footprints, filter margins and mip invalidation. Otherwise replace the entire affected set.
 
-## Resource and failure policy
+### Resource and failure policy
 
 Keep a small spatial index. Load detailed geometry only for each active dependency set and its relevant neighbors. Share immutable local meshes among repeated placements. Measure live, shared and peak allocations across both processes. Check remaining owners in snapshots, caches and acceleration structures after release. Separate index growth from high-resolution work memory.
 
 Validate revisions again before writing. Preserve previous outputs on cancellation, corrupt caches, missing files, invalid input, budget exhaustion or excess projection failures. Mark incomplete work explicitly. One indivisible oversized mesh or a genuinely unbounded search may require a different budget.
 
-## Proposed acceptance evidence
+### Proposed acceptance evidence
 
 1. **Known geometry.** A plane, slope, mirrored edge, closed slab and open shell test direction, leakage and failure classification. Proposed interior limits are 1° maximum angular error for an 8-bit normal and the greater of 0.01 mm or 0.1% for slab thickness. Expect zero unintended misses on a valid plane, open AO of 1 and neutral flat curvature.
 2. **Door and handle.** Compare decoded pixels and validity masks for common outputs against a clean full bake at the same revision. Repeat after movement, deletion, changed neighbors, cancellation and resume. Record map reuse and false shadows at the former location.
 3. **Host review.** Compare High, bare Low and mapped Low with matching light and camera. Inspect tangent direction, UVs, seams, linear import, compression and mip leakage. A Unity URP example may use the normal slot and green occlusion channel. Host-specific packing stays outside the reference result.
 4. **Scale.** Isolate one object among 1,000 independent parts. Count unrelated High evaluations and reads, with a target of zero. Distinguish cold indexing, first bake, reuse and recomputation at 1K, 2K and 4K. Separate unique geometry from placements. Measure p50, p95, peak memory, live High owners, transferred bytes, rays and cache hits on explicit benchmark runs only.
 
-The first review should cover the file contract, tangent normals and AO on the moving handle. Thickness, curvature, material transfer and scale studies can be assessed independently. These are design criteria for a future product.
+Use the moving handle as the first test for future incremental work. Validate each reused result against the full baker.

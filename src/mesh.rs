@@ -1,0 +1,451 @@
+use crate::*;
+use glam::{DVec2, Mat4, Vec2, Vec3, Vec4};
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Clone, Copy, Default)]
+pub struct Face {
+    pub p: [Vec3; 3],
+    pub n: [Vec3; 3],
+    pub uv: [Vec2; 3],
+    pub tangent: [Vec4; 3],
+    pub cage: Option<[Vec3; 3]>,
+    pub indices: [usize; 3],
+    pub group: usize,
+}
+pub struct Mesh {
+    pub faces: Vec<Face>,
+    pub vertices: usize,
+}
+impl bevy_mikktspace::Geometry for Mesh {
+    fn num_faces(&self) -> usize {
+        self.faces.len()
+    }
+    fn num_vertices_of_face(&self, _: usize) -> usize {
+        3
+    }
+    fn position(&self, i: usize, j: usize) -> [f32; 3] {
+        self.faces[i].p[j].to_array()
+    }
+    fn normal(&self, i: usize, j: usize) -> [f32; 3] {
+        self.faces[i].n[j].to_array()
+    }
+    fn tex_coord(&self, i: usize, j: usize) -> [f32; 2] {
+        self.faces[i].uv[j].to_array()
+    }
+    fn set_tangent(&mut self, t: Option<bevy_mikktspace::TangentSpace>, i: usize, j: usize) {
+        if let Some(t) = t {
+            self.faces[i].tangent[j] = t.tangent_encoded().into()
+        }
+    }
+}
+fn numbers<const N: usize>(s: &str) -> Option<[f32; N]> {
+    let mut it = s.split_whitespace();
+    let mut a = [0.; N];
+    for v in &mut a {
+        *v = it.next()?.parse::<f32>().ok().filter(|x| x.is_finite())?
+    }
+    it.next().is_none().then_some(a)
+}
+fn idx(s: &str, n: usize) -> Option<usize> {
+    let i = s.parse::<isize>().ok()?;
+    let j = if i < 0 {
+        n.checked_add_signed(i)?
+    } else {
+        (i as usize).checked_sub(1)?
+    };
+    (j < n).then_some(j)
+}
+fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<Mesh> {
+    let src = std::str::from_utf8(bytes).map_err(|_| reject("OBJ_FORMAT", "Expected UTF-8 OBJ"))?;
+    let normal = m.inverse().transpose();
+    let mut pos = Vec::new();
+    let mut uv = Vec::new();
+    let mut ns = Vec::new();
+    let mut faces = Vec::new();
+    let mut material = None;
+    for (line, s) in src.lines().enumerate() {
+        let s = s.split('#').next().unwrap().trim();
+        if s.is_empty() {
+            continue;
+        }
+        let (tag, rest) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+        let bad = || {
+            reject(
+                "OBJ_FORMAT",
+                format!("{} {role} line {}", pair.id, line + 1),
+            )
+        };
+        match tag {
+            "v" => {
+                let p = m.transform_point3(Vec3::from(numbers::<3>(rest).ok_or_else(bad)?));
+                if !p.is_finite() || p.abs().max_element() > 1e6 {
+                    return Err(bad());
+                }
+                pos.push(p)
+            }
+            "vt" => uv.push(Vec2::from(numbers::<2>(rest).ok_or_else(bad)?)),
+            "vn" => {
+                let n = Vec3::from(numbers::<3>(rest).ok_or_else(bad)?);
+                if (n.length() - 1.).abs() > 0.01 {
+                    return Err(reject("NORMAL", "Expected unit normals"));
+                }
+                ns.push(
+                    normal
+                        .transform_vector3(n)
+                        .try_normalize()
+                        .ok_or_else(bad)?,
+                )
+            }
+            "usemtl" => material = Some(rest.trim()),
+            "o" | "s" | "g" | "mtllib" => (),
+            "f" => {
+                if role != "cage"
+                    && match material {
+                        Some(t) => !pair.materials.iter().any(|s| s == t),
+                        None => pair.materials.len() != 1,
+                    }
+                {
+                    return Err(reject("MATERIAL", "Unknown or ambiguous OBJ material"));
+                }
+                let mut tri = Face::default();
+                let mut corners = rest.split_whitespace();
+                for j in 0..3 {
+                    let mut c = corners.next().ok_or_else(bad)?.split('/');
+                    let i = idx(c.next().ok_or_else(bad)?, pos.len()).ok_or_else(bad)?;
+                    tri.indices[j] = i;
+                    tri.p[j] = pos[i];
+                    match c.next() {
+                        Some(s) if !s.is_empty() => {
+                            tri.uv[j] = uv[idx(s, uv.len()).ok_or_else(bad)?]
+                        }
+                        _ if role == "low" => {
+                            return Err(reject("UV_MISSING", "Low needs face-indexed UVs"));
+                        }
+                        _ => (),
+                    }
+                    if let Some(s) = c.next() {
+                        tri.n[j] = ns[idx(s, ns.len()).ok_or_else(bad)?]
+                    }
+                    if c.next().is_some() {
+                        return Err(bad());
+                    }
+                }
+                if corners.next().is_some() {
+                    return Err(reject("TRIANGLES_ONLY", "Triangulate before export"));
+                }
+                let [a, b, c] = tri.p;
+                let f = (b - a).cross(c - a).try_normalize().ok_or_else(bad)?
+                    * m.determinant().signum();
+                for n in &mut tri.n {
+                    if *n == Vec3::ZERO {
+                        *n = f
+                    }
+                    if n.dot(f) <= 0. {
+                        return Err(reject("WINDING", "Normals oppose or graze the face"));
+                    }
+                }
+                faces.push(tri)
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if faces.is_empty() {
+        return Err(reject("EMPTY_MESH", role));
+    }
+    Ok(Mesh {
+        faces,
+        vertices: pos.len(),
+    })
+}
+struct Groups(Vec<usize>);
+impl Groups {
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.0[i] != i {
+            self.0[i] = self.0[self.0[i]];
+            i = self.0[i]
+        }
+        i
+    }
+    fn join(&mut self, i: usize, j: usize) {
+        let a = self.root(i);
+        let b = self.root(j);
+        self.0[a] = b
+    }
+}
+fn group(mesh: &mut Mesh, low: bool, closed: bool) -> Result<()> {
+    let mut edges = HashMap::new();
+    let mut groups = Groups((0..mesh.faces.len()).collect());
+    for (i, f) in mesh.faces.iter().enumerate() {
+        for j in 0..3 {
+            let k = (j + 1) % 3;
+            let (a, b) = (f.indices[j], f.indices[k]);
+            let v = edges.entry((a.min(b), a.max(b))).or_insert((i, j, false));
+            if v.0 == i {
+                continue;
+            }
+            let prev = &mesh.faces[v.0];
+            if v.2 || prev.indices[v.1] != b {
+                return Err(reject("WINDING", "Inconsistent or nonmanifold edge"));
+            }
+            v.2 = true;
+            if !low || (prev.uv[v.1] == f.uv[k] && prev.uv[(v.1 + 1) % 3] == f.uv[j]) {
+                groups.join(v.0, i)
+            }
+        }
+    }
+    if closed && edges.values().any(|v| !v.2) {
+        return Err(reject(
+            "OPEN_SHELL",
+            "Thickness requires closed High geometry",
+        ));
+    }
+    let mut volumes = HashMap::new();
+    for (i, f) in mesh.faces.iter_mut().enumerate() {
+        f.group = groups.root(i);
+        if closed {
+            let [a, b, c] = f.p.map(|v| v.as_dvec3());
+            *volumes.entry(f.group).or_insert(0.) += a.dot(b.cross(c));
+        }
+    }
+    if volumes.values().any(|&v| v <= 0.) {
+        return Err(reject("WINDING", "Closed shell must face out"));
+    }
+    Ok(())
+}
+fn overlap(a: [DVec2; 3], b: [DVec2; 3]) -> bool {
+    for (p, q) in [(a, b), (b, a)] {
+        let sign = (p[1] - p[0]).perp_dot(p[2] - p[0]).signum();
+        for j in 0..3 {
+            let edge = p[(j + 1) % 3] - p[j];
+            if q.iter().all(|v| sign * edge.perp_dot(*v - p[j]) <= 0.) {
+                return false;
+            }
+        }
+    }
+    true
+}
+fn close(a: [DVec2; 3], b: [DVec2; 3], dist: f64) -> bool {
+    for (p, q) in [(a, b), (b, a)] {
+        for j in 0..3 {
+            let e = p[(j + 1) % 3] - p[j];
+            for v in q {
+                let d = v - p[j];
+                if (d - e * (e.dot(d) / e.length_squared()).clamp(0., 1.)).length() + 1e-6 < dist {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+fn audit(faces: &[(usize, Face)], params: &Params) -> Result<()> {
+    let size = DVec2::from_array(params.resolution_px.map(f64::from));
+    let pad = params.padding_px as f64;
+    let mut boxes = vec![];
+    for (pair, f) in faces {
+        let pts = f.uv.map(|v| v.as_dvec2() * size);
+        let [a, b, c] = pts;
+        if (b - a).perp_dot(c - a) == 0. {
+            return Err(reject("UV_DEGENERATE", "Collapsed UV triangle"));
+        }
+        let min = a.min(b).min(c);
+        let max = a.max(b).max(c);
+        if min.min_element() < 0. || (size - max).min_element() < 0. {
+            return Err(reject("UV_BOUNDS", "UV outside [0,1]"));
+        }
+        if min.min_element() + 1e-6 < pad || (size - max).min_element() + 1e-6 < pad {
+            return Err(reject("UV_PADDING", "Insufficient border"));
+        }
+        boxes.push((min, max, (*pair, f.group), pts));
+    }
+    boxes.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    for (i, &(min, max, id, p)) in boxes.iter().enumerate() {
+        for &(u, v, other, q) in &boxes[i + 1..] {
+            if u.x > max.x + 2. * pad {
+                break;
+            }
+            if u.y > max.y + 2. * pad || v.y < min.y - 2. * pad {
+                continue;
+            }
+            if overlap(p, q) {
+                return Err(reject("UV_OVERLAP", "Overlapping Low UV triangles"));
+            }
+            if id != other && pad > 0. && close(p, q, 2. * pad) {
+                return Err(reject("UV_PADDING", "Separate charts by twice the padding"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct Scene {
+    pub inputs: BTreeMap<PathBuf, String>,
+    pub ids: Vec<String>,
+    pub high: Vec<Mesh>,
+    pub sets: BTreeMap<String, Vec<(usize, Face)>>,
+}
+pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene> {
+    let asset = asset.canonicalize().map_err(input_error)?;
+    let root = asset
+        .parent()
+        .ok_or_else(|| invalid("INPUT_PATH", "Expected an asset file"))?;
+    let bytes = fs::read(&asset).map_err(input_error)?;
+    let mut inputs = BTreeMap::from([(asset.clone(), sha(&bytes))]);
+    let a = provider::parse(root, &bytes, &mut inputs)?;
+    if a.schema_version != 1
+        || a.unit != "m"
+        || a.handedness != "RH"
+        || a.forward != "+Z"
+        || a.up != "+Y"
+        || a.pairs.is_empty()
+    {
+        return Err(invalid(
+            "INVALID_ASSET",
+            "Expected v1 meter RH +Y up +Z forward and at least one pair",
+        ));
+    }
+    let mut scene = Scene {
+        inputs,
+        ids: vec![],
+        high: vec![],
+        sets: BTreeMap::new(),
+    };
+    for (i, p) in a.pairs.iter().enumerate() {
+        cancelled(cancel)?;
+        if !portable(&p.id)
+            || !portable(&p.set)
+            || scene.ids.contains(&p.id)
+            || scene
+                .sets
+                .keys()
+                .any(|k| k != &p.set && k.eq_ignore_ascii_case(&p.set))
+            || p.materials.is_empty()
+            || p.materials.iter().any(|s| s.trim().is_empty())
+            || p.uv_channel.trim().is_empty()
+            || p.cage.is_none() && p.cage_sha256.is_some()
+        {
+            return Err(invalid(
+                "PAIR",
+                "Invalid ID, set collision, UV name, cage or material list",
+            ));
+        }
+        let m = p
+            .transform
+            .map(|v| Mat4::from_cols_array_2d(&v).transpose())
+            .unwrap_or(Mat4::IDENTITY);
+        if !m.is_finite() || !m.inverse().is_finite() || m.row(3) != Vec4::W {
+            return Err(reject("TRANSFORM", "Expected invertible affine transform"));
+        }
+        let mut read = |name: &str, role: &str, digest: &Option<String>| -> Result<Mesh> {
+            let path = Path::new(name);
+            if !path.components().all(|c| {
+                matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            }) || !name.to_ascii_lowercase().ends_with(".obj")
+            {
+                return Err(invalid(
+                    "INPUT_PATH",
+                    "Expected a relative OBJ below the manifest",
+                ));
+            }
+            let file = root.join(path).canonicalize().map_err(input_error)?;
+            if !file.starts_with(root) {
+                return Err(invalid("INPUT_PATH", "Input escapes manifest directory"));
+            }
+            let bytes = fs::read(&file).map_err(input_error)?;
+            let hash = sha(&bytes);
+            if digest.as_ref().is_some_and(|v| *v != hash)
+                || scene
+                    .inputs
+                    .insert(file, hash.clone())
+                    .is_some_and(|v| v != hash)
+            {
+                return Err(reject("INPUT_DRIFT", name));
+            }
+            let obj = parse(&bytes, role, p, m)?;
+            if role == "low" {
+                let verified = match &p.uv_proof {
+                    None => p.uv_channel == "uv0",
+                    Some(proof) => {
+                        proof.channel == p.uv_channel
+                            && hash == proof.low_sha256
+                            && obj
+                                .faces
+                                .iter()
+                                .flat_map(|f| f.uv.map(|v| v.to_array()))
+                                .eq(proof.corners.iter().copied())
+                    }
+                };
+                if !verified {
+                    return Err(reject(
+                        "UV_PROOF",
+                        "Selected UVs must match every stored corner and Low digest",
+                    ));
+                }
+            }
+            Ok(obj)
+        };
+        let mut high = read(&p.high, "high", &p.high_sha256)?;
+        let mut low = read(&p.low, "low", &p.low_sha256)?;
+        if let Some(c) = &p.cage {
+            let cage = read(c, "cage", &p.cage_sha256)?;
+            if cage.vertices != low.vertices || cage.faces.len() != low.faces.len() {
+                return Err(reject("CAGE_TOPOLOGY", c));
+            }
+            for (l, f) in low.faces.iter_mut().zip(cage.faces) {
+                if l.indices != f.indices {
+                    return Err(reject("CAGE_TOPOLOGY", c));
+                }
+                if (0..3).any(|j| (f.p[j] - l.p[j]).dot(l.n[j]) <= 0.) {
+                    return Err(reject("CAGE_DIRECTION", c));
+                }
+                l.cage = Some(f.p);
+            }
+        }
+        for f in high.faces.iter_mut().chain(&mut low.faces) {
+            if m.determinant() < 0. {
+                f.p.swap(1, 2);
+                f.indices.swap(1, 2);
+                f.uv.swap(1, 2);
+                f.n.swap(1, 2);
+                if let Some(c) = &mut f.cage {
+                    c.swap(1, 2)
+                }
+            }
+        }
+        group(&mut low, true, false)?;
+        group(&mut high, false, params.maps.contains(&Map::Thickness))?;
+        let bounds = |mesh: &Mesh| {
+            mesh.faces.iter().flat_map(|f| f.p).fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(lo, hi), v| (lo.min(v), hi.max(v)),
+            )
+        };
+        let (lo, hi) = bounds(&low);
+        let (a, b) = bounds(&high);
+        let reach = low
+            .faces
+            .iter()
+            .filter_map(|f| {
+                f.cage
+                    .map(|c| (0..3).map(|j| c[j].distance(f.p[j])).fold(0., f32::max))
+            })
+            .fold(params.front_m.max(params.rear_m), f32::max);
+        if (a - hi).max_element() > reach || (lo - b).max_element() > reach {
+            return Err(reject("BOUNDS", "High outside projection bounds"));
+        }
+        scene.ids.push(p.id.clone());
+        scene
+            .sets
+            .entry(p.set.clone())
+            .or_default()
+            .extend(low.faces.into_iter().map(|f| (i, f)));
+        scene.high.push(high);
+    }
+    for faces in scene.sets.values() {
+        audit(faces, params)?
+    }
+    Ok(scene)
+}
