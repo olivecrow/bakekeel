@@ -72,6 +72,7 @@ pub(crate) struct Low {
     pub cage: [V; 3],
     pub sign: f32,
     pub root: u32,
+    pub object: u32,
     pub has_cage: u32,
     pub origin: [f32; 2],
     pub du: [f32; 2],
@@ -79,16 +80,19 @@ pub(crate) struct Low {
     pub bounds: [u32; 4],
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub(crate) struct Output {
-    pub n: V,
-    pub ao: f32,
-    pub curvature: f32,
-    pub thickness: f32,
-    pub face: u32,
-    pub count: u32,
-    pub errors: u32,
+// Each plane has one 12-byte block per pixel. The first plane holds
+// coverage. Only requested data planes follow it, in the order below.
+type Block = [u32; 3];
+const TANGENT: u32 = 1;
+const OBJECT: u32 = 2;
+const SCALARS: u32 = 4;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Band<'a> {
+    pub coverage: &'a [Block],
+    pub normal_ts: &'a [V],
+    pub normal_os: &'a [V],
+    pub scalars: &'a [V],
 }
 
 #[repr(C)]
@@ -100,7 +104,7 @@ struct Constants {
     pixels: u32,
     axis: u32,
     rays: u32,
-    normals: u32,
+    planes: u32,
     clusters: u32,
     front: f32,
     rear: f32,
@@ -110,6 +114,30 @@ struct Constants {
     bias: f32,
     patch_size: u32,
     offset: u32,
+}
+
+impl Constants {
+    fn plane_count(&self) -> usize {
+        1 + self.planes.count_ones() as usize
+    }
+
+    fn band<'a>(&self, blocks: &'a [Block], pixels: usize) -> Band<'a> {
+        let mut planes = blocks.chunks_exact(pixels);
+        let coverage = planes.next().unwrap();
+        let mut take = |flag| -> &'a [V] {
+            if self.planes & flag == 0 {
+                &[]
+            } else {
+                bytemuck::cast_slice(planes.next().unwrap())
+            }
+        };
+        Band {
+            coverage,
+            normal_ts: take(TANGENT),
+            normal_os: take(OBJECT),
+            scalars: take(SCALARS),
+        }
+    }
 }
 
 pub(crate) struct Session {
@@ -136,6 +164,7 @@ impl Session {
     pub fn new(
         mut compute: Compute,
         world: &World,
+        normal_to_object: &[glam::Mat3],
         p: &Params,
         cancel: &AtomicBool,
     ) -> Result<Self> {
@@ -195,6 +224,13 @@ impl Session {
             let dirs: Vec<_> = render::directions(p).map(|d| d.to_array()).collect();
             compute.input(5, &dirs)?;
         }
+        if normal_to_object.iter().any(|m| *m != glam::Mat3::IDENTITY) {
+            let axes: Vec<_> = normal_to_object
+                .iter()
+                .map(|m| m.to_cols_array_2d())
+                .collect();
+            compute.input(10, &axes)?;
+        }
         let [width, height] = p.resolution_px;
         let distance =
             |map, v: Option<f32>| v.filter(|_| p.maps.contains(&map)).unwrap_or_default();
@@ -205,7 +241,13 @@ impl Session {
             pixels: 0,
             axis: p.samples_per_axis,
             rays: if ao { p.ao_rays.unwrap() } else { 0 },
-            normals: p.maps.contains(&Map::NormalTs) as u32,
+            planes: p.maps.iter().fold(0, |bits, map| {
+                bits | match map {
+                    Map::NormalTs => TANGENT,
+                    Map::NormalOs => OBJECT,
+                    Map::Ao | Map::Curvature | Map::Thickness => SCALARS,
+                }
+            }),
             clusters,
             front: p.front_m,
             rear: p.rear_m,
@@ -242,7 +284,9 @@ impl Session {
         let data: Vec<_> = low.collect();
         self.compute.input(6, &data)?;
         let width = self.settings.width as usize;
-        let max_rows = (self.batch * 4).min(256 << 10) / width;
+        // Stay within the original 9 MiB per buffer even with both normals and scalars.
+        let budget = (9 << 20) / (self.settings.plane_count() * size_of::<Block>());
+        let max_rows = (self.batch * 4).min(256 << 10).min(budget) / width;
         // When a full tile exceeds the ray budget, finish part of a tile
         // at a time. Sub-tile bands always divide the 16-row tile evenly.
         let rows = if max_rows < 16 {
@@ -250,9 +294,9 @@ impl Session {
         } else {
             (max_rows / 16).min(16) * 16
         };
-        let output = self
-            .compute
-            .output(width * rows.min(self.settings.height as usize))?;
+        let output = self.compute.output(
+            self.settings.plane_count() * width * rows.min(self.settings.height as usize),
+        )?;
         Ok(Set {
             session: self,
             rows,
@@ -316,8 +360,11 @@ impl Set<'_> {
     pub fn read<R>(
         &mut self,
         pixels: usize,
-        process: impl FnOnce(&[Output]) -> Result<R>,
+        process: impl FnOnce(Band<'_>) -> Result<R>,
     ) -> Result<R> {
-        self.output.read(pixels, process)
+        let settings = &self.session.settings;
+        self.output.read(settings.plane_count() * pixels, |blocks| {
+            process(settings.band(blocks, pixels))
+        })
     }
 }

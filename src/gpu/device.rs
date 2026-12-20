@@ -110,11 +110,11 @@ impl Compute {
             Self::Dxr(device) => device.input(slot, data),
         }
     }
-    pub(super) fn output(&self, pixels: usize) -> Result<Readback<'_>> {
+    pub(super) fn output(&self, blocks: usize) -> Result<Readback<'_>> {
         match self {
-            Self::D3d11(device, _) => device.output(pixels).map(Readback::D3d11),
+            Self::D3d11(device, _) => device.output(blocks).map(Readback::D3d11),
             #[cfg(bake_dxr)]
-            Self::Dxr(device) => device.output(pixels).map(Readback::Dxr),
+            Self::Dxr(device) => device.output(blocks).map(Readback::Dxr),
         }
     }
 }
@@ -158,13 +158,13 @@ impl Readback<'_> {
     }
     pub fn read<R>(
         &mut self,
-        pixels: usize,
-        process: impl FnOnce(&[Output]) -> Result<R>,
+        blocks: usize,
+        process: impl FnOnce(&[Block]) -> Result<R>,
     ) -> Result<R> {
         match self {
-            Self::D3d11(b) => b.read(pixels, process),
+            Self::D3d11(b) => b.read(blocks, process),
             #[cfg(bake_dxr)]
-            Self::Dxr(b) => b.read(pixels, process),
+            Self::Dxr(b) => b.read(blocks, process),
         }
     }
 }
@@ -230,6 +230,10 @@ mod tests {
         q["params"]["backend"] = json!("gpu");
         let flag = AtomicBool::new(false);
         for dir in ["first", "second"] {
+            if dir == "second" {
+                q["params"]["maps"] = json!(["normal_ts", "normal_os", "ao"]);
+                q["params"].as_object_mut().unwrap().remove("outputs");
+            }
             q["output_dir"] = json!(dir);
             let (code, reply) = baker.job("run", q.to_string().as_bytes(), base, &flag);
             assert_eq!(code, 0, "{reply}");
@@ -239,7 +243,10 @@ mod tests {
             assert!(m["timings_ms"].get("gpu_init").is_none());
             assert_eq!(m["gpu_api"], "d3d11");
             assert_eq!(m["gpu_fallback"], "dxr_unavailable");
-            assert_eq!(m["outputs"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                m["outputs"].as_array().unwrap().len(),
+                if dir == "first" { 2 } else { 3 }
+            );
             for file in [BAKE_MANIFEST, KEEL_MANIFEST] {
                 let report = check_result(&base.join(dir).join(file), &flag).unwrap();
                 for field in ["gpu_device", "gpu_api", "gpu_fallback"] {

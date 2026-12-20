@@ -9,6 +9,7 @@ use std::{
 use tempfile::TempDir;
 const LOW: &str = include_str!("../examples/low.obj");
 const HIGH: &str = include_str!("../examples/high.obj");
+const SLOPE: &str = "v -0.05 -0.025 0.05\nv 0.05 0.005 0.05\nv 0.05 0.025 -0.05\nv -0.05 -0.005 -0.05\nf 1 2 3\nf 1 3 4";
 fn setup() -> (TempDir, Value, Value) {
     let d = tempfile::tempdir().unwrap();
     let asset: Value = serde_json::from_str(include_str!("../examples/bake_input.json")).unwrap();
@@ -95,9 +96,22 @@ fn discovery_and_recovery() {
     let (d, _, mut q) = setup();
     let r = command(d.path(), &["describe", "--json"], "", 0);
     assert_eq!(r["operations"], json!(["plan", "run", "check"]));
+    let maps = json!(["normal_ts", "normal_os", "ao", "curvature", "thickness"]);
+    assert_eq!(r["maps"], maps);
     assert_eq!(r["release_tag"], json!(option_env!("KEEL_RELEASE_TAG")));
     for op in ["plan", "run", "check"] {
         let r = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
+        let defs = &r["request_schema"]["$defs"];
+        assert_eq!(defs["Map"]["enum"], maps);
+        assert_eq!(defs["Params"]["properties"]["maps"]["maxItems"], 5);
+        for channel in ["normal_os.r", "normal_os.g", "normal_os.b"] {
+            assert!(
+                defs["Source"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(channel))
+            );
+        }
         for k in ["request_schema", "result_schema"] {
             assert_eq!(
                 r[k]["$schema"],
@@ -326,24 +340,178 @@ fn paired_occlusion_and_failures() {
     assert!(r["result"]["coverage"]["metal"]["misses"].as_u64().unwrap() > 0);
 }
 #[test]
+fn normal_map_selection_and_channel_packing() {
+    let (d, mut a, mut q) = setup();
+    // Local slope y = 0.3x - 0.2z. Rotate, mirror, translate and apply
+    // non-uniform scale. Its object normal still points along (-0.3, 1, 0.2).
+    fs::write(d.path().join("high.obj"), SLOPE).unwrap();
+    a["pairs"][0]["transform"] = json!([
+        [0, 0, 2, 0.25],
+        [0, -0.5, 0, 0.125],
+        [-3, 0, 0, -0.5],
+        [0, 0, 0, 1]
+    ]);
+    asset(&d, &a);
+    q["params"]["front_m"] = json!(0.05);
+    q["params"]["rear_m"] = json!(0.05);
+    q["params"]["normal_y"] = json!("-Y");
+    let expected = glam::Vec3::new(-0.3, 1., 0.2).normalize();
+    for bits in [8, 16] {
+        q["params"]["bit_depth"] = json!(bits);
+        let name = |k: &str| format!("{k}-{bits}");
+        let image = |dir: &str, file: &str| read(&d, &format!("{}/metal/{file}.png", name(dir)));
+        for kind in ["normal_ts", "normal_os"] {
+            basic(&mut q, json!([kind]));
+            q["output_dir"] = json!(name(kind));
+            let plan = cli(&d, "plan", &q, 0);
+            assert_eq!(
+                plan["result"]["files"],
+                json!([
+                    format!("metal/{kind}.png"),
+                    "bake_result.json",
+                    "keel_result.json"
+                ])
+            );
+            bake(&d, &mut q, &name(kind));
+            assert_eq!(
+                fs::read_dir(d.path().join(name(kind)).join("metal"))
+                    .unwrap()
+                    .count(),
+                1
+            );
+        }
+        basic(&mut q, json!(["normal_os", "normal_ts"]));
+        bake(&d, &mut q, &name("joint"));
+        let ts = image("joint", "normal_ts");
+        let os = image("joint", "normal_os");
+        assert_eq!(ts, image("normal_ts", "normal_ts"));
+        assert_eq!(os, image("normal_os", "normal_os"));
+        let step = bits / 8;
+        let code = |buf: &[u8], i: usize| -> u16 {
+            if step == 1 {
+                buf[i] as u16 * 257
+            } else {
+                u16::from_be_bytes([buf[2 * i], buf[2 * i + 1]])
+            }
+        };
+        let rgb = |i: usize| {
+            glam::Vec3::from_array([0, 1, 2].map(|c| code(&os, 3 * i + c) as f32 / 32767.5 - 1.))
+        };
+        let center = rgb(16 * 32 + 16);
+        assert!((center.length() - 1.).abs() < 0.02);
+        assert!(center.normalize().distance(expected) < if bits == 8 { 0.01 } else { 0.00004 });
+        assert_eq!(rgb(0), glam::Vec3::NEG_ONE); // Beyond dilation.
+        assert_eq!(rgb(16 * 32 + 1), center); // Within dilation.
+        q["params"]["outputs"] = json!([{"file":"mix.png","channels":[
+            "normal_os.b","normal_ts.g","normal_os.r","normal_os.g"
+        ]}]);
+        bake(&d, &mut q, &name("packed"));
+        let packed = image("packed", "mix");
+        for i in 0..32 * 32 {
+            assert_eq!(
+                [0, 1, 2, 3].map(|c| code(&packed, 4 * i + c)),
+                [
+                    code(&os, 3 * i + 2),
+                    code(&ts, 3 * i + 1),
+                    code(&os, 3 * i),
+                    code(&os, 3 * i + 1)
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn object_normals_filter_high_shading_directions_in_local_space() {
+    let (d, mut a, mut q) = setup();
+    // A flat face with distinct, non-geometric shading normals on each side.
+    let smooth = HIGH.replace(
+        "f 1 2 3\nf 1 3 4",
+        "vn -0.6 0.8 0\nvn 0.6 0.8 0\nf 1//1 2//2 3//2\nf 1//1 3//2 4//1",
+    );
+    fs::write(d.path().join("high.obj"), smooth).unwrap();
+    a["pairs"][0]["transform"] = json!([[2, 0, 0, 0], [0, 0.5, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]);
+    asset(&d, &a);
+    basic(&mut q, json!(["normal_os"]));
+    q["params"]["bit_depth"] = json!(16);
+    q["params"]["resolution_px"] = json!([8, 8]);
+    q["params"]["padding_px"] = json!(0);
+    q["params"]["samples_per_axis"] = json!(2);
+    bake(&d, &mut q, "smooth");
+    let os = read(&d, "smooth/metal/normal_os.png");
+    // UVs span [1,7]. Both corner normals have identical transformed length.
+    for x in 1..7 {
+        let at = |offset: f32| {
+            let u = (x as f32 + offset - 1.) / 6.;
+            glam::Vec3::new(1.2 * u - 0.6, 0.8, 0.).normalize()
+        };
+        let expected = (at(0.25) + at(0.75)).normalize();
+        let i = (4 * 8 + x) * 6;
+        let actual = glam::Vec3::from_array(
+            [0, 2, 4].map(|j| u16::from_be_bytes([os[i + j], os[i + j + 1]]) as f32 / 32767.5 - 1.),
+        );
+        assert!(
+            actual.distance(expected) < 0.00004,
+            "{x}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn object_normal_layout_rejections() {
+    let (d, _, mut q) = setup();
+    for (maps, sources, error) in [
+        (json!(["normal_os"]), json!(["normal_ts.r"]), "MAP_MISMATCH"),
+        (json!(["normal_ts"]), json!(["normal_os.b"]), "MAP_MISMATCH"),
+        (
+            json!(["normal_ts", "normal_os"]),
+            json!(["normal_os.g"]),
+            "MAP_MISMATCH",
+        ),
+        (
+            json!(["normal_os"]),
+            json!([{"source":"normal_os.g","invert":true}]),
+            "NORMAL_INVERT",
+        ),
+        (
+            json!(["normal_os", "normal_os"]),
+            json!(["normal_os.r"]),
+            "INVALID_PARAMS",
+        ),
+    ] {
+        q["params"]["maps"] = maps;
+        q["params"]["outputs"] = json!([{"file":"n.png","channels":sources}]);
+        for op in ["plan", "check", "run"] {
+            assert_eq!(cli(&d, op, &q, 2)["error"]["code"], error);
+        }
+        assert!(!d.path().join("out").exists());
+    }
+}
+
+#[test]
 fn mirrored_slope_and_green_flip() {
     let (d, _, mut q) = setup();
-    basic(&mut q, json!(["normal_ts", "ao"]));
+    basic(&mut q, json!(["normal_ts", "normal_os", "ao"]));
     q["params"]["front_m"] = json!(0.05);
     q["params"]["rear_m"] = json!(0.05);
     q["params"]["padding_px"] = json!(1);
-    let slope = "v -0.05 -0.025 0.05\nv 0.05 0.005 0.05\nv 0.05 0.025 -0.05\nv -0.05 -0.005 -0.05\nf 1 2 3\nf 1 3 4";
-    fs::write(d.path().join("high.obj"), slope).unwrap();
+    fs::write(d.path().join("high.obj"), SLOPE).unwrap();
     let low = "v -0.05 0 0.05\nv 0 0 0.05\nv 0 0 -0.05\nv -0.05 0 -0.05\nv 0.05 0 0.05\nv 0.05 0 -0.05\nvt 0.125 0.125\nvt 0.4375 0.125\nvt 0.4375 0.875\nvt 0.125 0.875\nvt 0.875 0.125\nvt 0.5625 0.125\nvt 0.5625 0.875\nvt 0.875 0.875\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\nf 2/5 5/6 6/7\nf 2/5 6/7 3/8";
     fs::write(d.path().join("low.obj"), low).unwrap();
     for (name, sign) in [("+Y", 1.), ("-Y", -1.)] {
         q["params"]["normal_y"] = json!(name);
         bake(&d, &mut q, name);
         let n = read(&d, &format!("{name}/metal/normal_ts.png"));
+        let os = read(&d, &format!("{name}/metal/normal_os.png"));
+        assert_eq!(os, read(&d, "+Y/metal/normal_os.png"));
         let ao = read(&d, &format!("{name}/metal/ao.png"));
         for x in [8, 22] {
             let i = 16 * 32 + x;
             assert_eq!(ao[i], 255);
+            let local =
+                glam::Vec3::from_array([0, 1, 2].map(|j| os[3 * i + j] as f32 / 127.5 - 1.))
+                    .normalize();
+            assert!(local.distance(glam::Vec3::new(-0.3, 1., 0.2).normalize()) < 0.01);
             let actual =
                 glam::Vec3::from_array([0, 1, 2].map(|j| n[3 * i + j] as f32 / 127.5 - 1.))
                     .normalize();
@@ -783,6 +951,33 @@ fn hardware_matches_cpu_across_jobs() {
     basic(&mut q, json!(["normal_ts", "ao"]));
     q["params"]["ao_rays"] = json!(16);
     compare(&mut q, "resume-ao");
+    // Alternate the two independent normal planes on the same device. A
+    // non-axis-aligned slope exposes transpose and per-channel mistakes.
+    fs::write(d.path().join("high.obj"), SLOPE).unwrap();
+    a["pairs"][0]["transform"] = json!([
+        [0, 0, 2, 0.25],
+        [0, -0.5, 0, 0.125],
+        [-3, 0, 0, -0.5],
+        [0, 0, 0, 1]
+    ]);
+    asset(&d, &a);
+    q["params"]["front_m"] = json!(0.05);
+    q["params"]["rear_m"] = json!(0.05);
+    q["params"]["samples_per_axis"] = json!(3);
+    q["params"]["resolution_px"] = json!([73, 259]);
+    for bits in [8, 16] {
+        q["params"]["bit_depth"] = json!(bits);
+        for (label, maps) in [
+            ("object", json!(["normal_os"])),
+            ("tangent", json!(["normal_ts"])),
+            ("pair", json!(["normal_os", "normal_ts"])),
+            ("object-ao", json!(["normal_os", "ao"])),
+            ("pair-ao", json!(["normal_ts", "ao", "normal_os"])),
+        ] {
+            basic(&mut q, maps);
+            compare(&mut q, &format!("{label}-{bits}"));
+        }
+    }
 }
 
 #[cfg(bake_gpu)]
@@ -849,7 +1044,12 @@ fn gpu_full_16_bit_packed_job_across_sets() {
         pair["id"] = json!(name);
         pair["set"] = json!("trim");
         pair["low"] = json!(format!("{name}.obj"));
-        pair["transform"] = json!([[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]);
+        // The second island faces -X in the assembly. Both still face +Y locally.
+        pair["transform"] = if name == "right" {
+            json!([[0, -1, 0, x], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+        } else {
+            json!([[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+        };
         fs::write(base.join(format!("{name}.obj")), LOW.replace(from, to)).unwrap();
         pairs.push(pair);
     }
@@ -857,6 +1057,13 @@ fn gpu_full_16_bit_packed_job_across_sets() {
     asset(&d, &a);
     q["params"]["bit_depth"] = json!(16);
     q["params"]["resolution_px"] = json!([128, 128]);
+    q["params"]["maps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("normal_os"));
+    q["params"]["outputs"].as_array_mut().unwrap().push(json!({
+        "file":"object.png","channels":["normal_os.r","normal_os.g","normal_os.b"]
+    }));
     q["params"]["outputs"].as_array_mut().unwrap().push(json!({
         "file":"inverse.png","channels":[{"source":"ao","invert":true}]
     }));
@@ -879,18 +1086,23 @@ fn gpu_full_16_bit_packed_job_across_sets() {
     assert_eq!(m["coverage"], cpu["coverage"]);
     assert_eq!(m["outputs"], cpu["outputs"]);
     assert_eq!(m["sets"]["trim"], json!(["left", "right"]));
-    assert_eq!(m["outputs"].as_array().unwrap().len(), 9);
+    assert_eq!(m["outputs"].as_array().unwrap().len(), 12);
     let mut common = manifest("gpu/keel_result.json");
     assert_eq!(common["result"]["coverage"], m["coverage"]);
     for name in ["bake", "keel"] {
         let mut check = verify("gpu");
         check["inputs"]["result"] = json!(format!("gpu/{name}_result.json"));
         let reply = cli(&d, "check", &check, 0);
-        assert_eq!(reply["result"]["files_checked"], 9);
+        assert_eq!(reply["result"]["files_checked"], 12);
         assert_eq!(reply["result"]["gpu_api"], r["gpu_api"]);
     }
     let mut saw_fractional = false;
     for set in ["metal", "roof", "trim"] {
+        let local = read(&d, &format!("gpu/{set}/object.png"));
+        for x in [32, 96] {
+            let mid = (64 * 128 + x) * 6;
+            assert_eq!(&local[mid..mid + 6], &[128, 0, 255, 255, 128, 0], "{set}");
+        }
         let path = format!("gpu/{set}/mask.png");
         assert_eq!(fs::read(base.join(&path)).unwrap()[24], 16);
         let mask = read(&d, &path);

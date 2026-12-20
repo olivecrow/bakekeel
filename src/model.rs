@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 #[serde(rename_all = "snake_case")]
 pub enum Map {
     NormalTs,
+    NormalOs,
     Ao,
     Curvature,
     Thickness,
@@ -19,6 +20,12 @@ pub enum Source {
     G,
     #[serde(rename = "normal_ts.b")]
     B,
+    #[serde(rename = "normal_os.r")]
+    OsR,
+    #[serde(rename = "normal_os.g")]
+    OsG,
+    #[serde(rename = "normal_os.b")]
+    OsB,
     #[serde(rename = "ao")]
     Ao,
     #[serde(rename = "curvature")]
@@ -56,14 +63,15 @@ pub struct Params {
     /// Defaults to CPU. GPU jobs prefer DXR for AO and use D3D11 otherwise.
     #[serde(default)]
     pub backend: Backend,
-    #[schemars(length(min = 1, max = 4))]
+    /// Select normal_ts (Low MikkTSpace), normal_os (pair-local XYZ), or both alongside scalar maps.
+    #[schemars(length(min = 1, max = 5))]
     pub maps: Vec<Map>,
     /// Unsigned linear PNG bits per channel for all selected maps. Defaults to 8.
     #[serde(default = "default_bit_depth")]
     pub bit_depth: u8,
     /// Width and height, 1..4096 each.
     pub resolution_px: [u32; 2],
-    /// +Y or -Y
+    /// +Y or -Y for tangent-space normals only.
     pub normal_y: String,
     #[schemars(range(max = 64))]
     pub padding_px: u32,
@@ -149,6 +157,7 @@ impl Params {
                 .map(|m| {
                     let (name, src) = match m {
                         Map::NormalTs => ("normal_ts", vec![R, G, B]),
+                        Map::NormalOs => ("normal_os", vec![OsR, OsG, OsB]),
                         Map::Ao => ("ao", vec![Ao]),
                         Map::Curvature => ("curvature", vec![Curvature]),
                         Map::Thickness => ("thickness", vec![Thickness]),
@@ -180,16 +189,17 @@ impl Params {
                         return Err(invalid("INVALID_CONSTANT", "Only 0 and 1 are supported"));
                     }
                     Channel::Modified {
-                        source: R | G | B,
+                        source: R | G | B | OsR | OsG | OsB,
                         invert: true,
                     } => {
                         return Err(invalid(
                             "NORMAL_INVERT",
-                            "Use normal_y for normal orientation",
+                            "Normal components cannot be inverted. normal_y affects normal_ts only.",
                         ));
                     }
                     Channel::Plain(s) | Channel::Modified { source: s, .. } => match s {
                         R | G | B => Map::NormalTs,
+                        OsR | OsG | OsB => Map::NormalOs,
                         Ao => Map::Ao,
                         Curvature => Map::Curvature,
                         Thickness => Map::Thickness,

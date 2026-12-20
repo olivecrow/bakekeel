@@ -548,7 +548,7 @@ fn publish(
             (trees, device?)
         };
         let upload = Instant::now();
-        let session = gpu::Session::new(compute, &trees, params, cancel)?;
+        let session = gpu::Session::new(compute, &trees, &scene.normal_to_object, params, cancel)?;
         m.gpu_device = Some(session.name().to_owned());
         m.gpu_api = Some(session.api());
         m.gpu_fallback = session.fallback();
@@ -567,7 +567,7 @@ fn publish(
 
     for (set, mut faces) in std::mem::take(&mut scene.sets) {
         let t = Instant::now();
-        let image = render::render(&mut faces, &tracer, params, cancel)?;
+        let image = render::render(&mut faces, &tracer, &scene.normal_to_object, params, cancel)?;
         drop(faces);
         m.timings_ms.insert(format!("{set}/render"), ms(t));
         m.coverage.insert(set.clone(), image.coverage.clone());

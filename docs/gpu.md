@@ -30,7 +30,7 @@ Bake medians in milliseconds. All 512² cases here use 8 bits. The two narrow im
 |---|---:|---:|---:|---:|
 | 512² ribbed surface, 1,922 High triangles | 5 | 415.6 | 425.0 | 237.4 |
 | 512² overlapping slabs, two sets | 5 | 266.1 | 262.4 | 230.7 |
-| 512² [example slab](../examples/job.json), all four maps | 5 | 67.1 | 68.4 | 212.1 |
+| 512² [example slab](../examples/job.json), four original maps | 5 | 67.1 | 68.4 | 212.1 |
 | 512² dense relief, 524,288 High triangles | 5 | 179.7 | 180.9 | 314.7 |
 | 512² grid of 64 isolated slabs | 5 | 15.2 | 14.6 | 204.0 |
 | 259×29 fold, 8×8 samples, 512 rays | 3 | 465.8 | 478.2 | 318.8 |
@@ -40,7 +40,7 @@ The ribbed surface and fold use normals and AO. The overlapping slabs include cu
 
 The [PolyKeel door](polykeel.md) uses a separate 512² texture set for each part. With one spatial sample, 16 AO rays and tangent normals, the baseline, CPU and GPU medians were 54.0, 55.1 and 215.7 ms at 8 bits. At 16 bits they were 56.3, 59.5 and 215.4 ms. With 3×3 samples, 16-bit output, negative green and curvature at a 2 mm radius they were 599.4, 553.5 and 224.0 ms. Each setting used five rounds. Both manifests verified all outputs.
 
-At 4096² the packed [slab](../examples/job.json) ran five rounds per depth. The 8-bit medians were 4863.2 ms on the baseline, 5141.9 ms on the current CPU and 950.8 ms on GPU. The corresponding 16-bit medians were 4400.9, 5162.4 and 720.0 ms. All four maps were enabled. The GPU won every paired comparison. This desktop had variable load. The 16-bit slab GPU times ranged from 657 to 1334 ms and the two CPU ranges overlapped.
+At 4096² the packed [slab](../examples/job.json) ran five rounds per depth. The 8-bit medians were 4863.2 ms on the baseline, 5141.9 ms on the current CPU and 950.8 ms on GPU. The corresponding 16-bit medians were 4400.9, 5162.4 and 720.0 ms. The test enabled tangent normals, AO, curvature and thickness. The GPU won every paired comparison. This desktop had variable load. The 16-bit slab GPU times ranged from 657 to 1334 ms and the two CPU ranges overlapped.
 
 ## Output checks
 

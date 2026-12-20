@@ -9,7 +9,8 @@ pub fn describe(op: &str) -> Value {
     params.as_object_mut().unwrap().remove("$defs");
     params["properties"]["bit_depth"] = json!({"type":"integer","enum":[8,16],"default":8,
         "description":"Linear PNG bits per channel across all selected maps."});
-    params["properties"]["normal_y"] = json!({"enum":["+Y","-Y"]});
+    params["properties"]["normal_y"] = json!({"enum":["+Y","-Y"],
+        "description":"Green convention for normal_ts only. normal_os uses the original object XYZ axes."});
     params["properties"]["resolution_px"]["items"] =
         json!({"type":"integer","minimum":1,"maximum":4096});
     params["properties"]["maps"]["uniqueItems"] = json!(true);
@@ -25,7 +26,7 @@ pub fn describe(op: &str) -> Value {
         json!("^[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.png$");
     req["$defs"]["Layout"]["properties"]["file"]["maxLength"] = json!(120);
     req["$defs"]["Channel"]["not"] = json!({"type":"object","required":["source","invert"],
-        "properties":{"invert":{"const":true},"source":{"enum":["normal_ts.r","normal_ts.g","normal_ts.b"]}}});
+        "properties":{"invert":{"const":true},"source":{"enum":["normal_ts.r","normal_ts.g","normal_ts.b","normal_os.r","normal_os.g","normal_os.b"]}}});
     let path = json!({"type":"string","minLength":1,"pattern":"\\S","not":{"pattern":"\\u0000"}});
     req["properties"]["request_id"] = path.clone();
     req["properties"]["output_dir"] = path.clone();

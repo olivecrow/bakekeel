@@ -56,7 +56,7 @@ A second form consumes PolyKeel BakeHandoff v1 directly. Keep its files in place
 
 ## CPU or GPU
 
-Choose `params.backend` as `"cpu"` (default) or `"gpu"`. Both support 8- and 16-bit PNGs, all four maps and multiple texture sets. The v0.1.0-beta.1 package predates these GPU options.
+Choose `params.backend` as `"cpu"` (default) or `"gpu"`. Both support 8- and 16-bit PNGs, all five maps and multiple texture sets. The v0.1.0-beta.1 package predates these GPU options.
 
 A Windows GPU run uses the default hardware adapter. Jobs with AO try Direct3D 12, DXR tier 1.1 and shader model 6.5. Other maps share the paired projection code. Jobs without AO use Direct3D 11 directly. If the DXR probe or pipeline setup fails, the job automatically selects hardware Direct3D 11 feature level 11.0 before uploading the scene. This choice applies to every set in that job.
 
@@ -113,6 +113,30 @@ $job | ConvertTo-Json -Depth 10 | .\target\release\bakekeel.exe run --request - 
 
 The native manifest stores the effective depth in `params.bit_depth`. A missing depth in an older manifest means 8. Both result checks compare the recorded depth with each PNG header.
 
+## Choose normal maps
+
+Check that `describe --json` lists `normal_os` under `maps`. The published v0.1.0-beta.1 predates object normals. Run the [two-normal example](../examples/job-normals.json) with a current source build.
+
+```powershell
+.\target\release\bakekeel.exe run --request examples/job-normals.json --json
+'{"interface_version":1,"request_id":"verify","inputs":{"result":"examples/out/both-normals/keel_result.json"},"params":{}}' | .\target\release\bakekeel.exe check --request - --json
+```
+
+Set `params.maps` and omit `outputs` for these filenames in each set.
+
+| `maps` | Default outputs |
+| --- | --- |
+| `["normal_ts"]` | `normal_ts.png` |
+| `["normal_os"]` | `normal_os.png` |
+| `["normal_ts", "normal_os"]` | Both PNGs from one projection per sample |
+
+The two maps share the same High shading normal at each hit. BakeKeel averages unit vectors separately in each space and normalizes the sums before encoding. Decode linear RGB with `normalize(2 * rgb - 1)`. On the sample slab, the tangent map points along +Z and the object map along +Y.
+
+- **Tangent space** uses the Low MikkTSpace frame, including mirrored UV signs. The required `normal_y` field controls only this map's green sign.
+- **Object space** uses the original local XYZ axes of each pair, even on a shared atlas. To undo placement, BakeKeel multiplies the sampled normal by the transpose of the linear part of `transform` and renormalizes. Translation has no effect. Mirrored UVs do not invert local components. An object-only job skips tangent generation.
+
+Use one or both with any scalar maps. If you specify `outputs`, include a source from each selected map. For example, pack object RGB and AO with `["normal_os.r","normal_os.g","normal_os.b","ao"]`. Only scalar channels can use `invert:true`.
+
 ## Maps
 
 Start with [job.json](../examples/job.json). Use positive meter distances for the selected maps. Omit unused map settings. The Low UV raster uses a regular subpixel grid. Matching High geometry receives primary rays from the front offset or interpolated cage through the Low plus rear distance.
@@ -120,6 +144,7 @@ Start with [job.json](../examples/job.json). Use positive meter distances for th
 | Source | Meaning |
 | --- | --- |
 | `normal_ts.r`, `.g`, `.b` | MikkTSpace, mirrored sign, vector averaging and renormalization. Choose `normal_y` once. Normalize decoded RGB in the shader. |
+| `normal_os.r`, `.g`, `.b` | Pair-local High shading normal. RGB encodes XYZ with +Y up and +Z forward. See [normal spaces](#choose-normal-maps). |
 | `ao` | White when open. Cosine hemisphere, 10 µm minimum, linear falloff to `ao_distance_m`, all High meshes, backfaces ignored. Directions interleave by pixel and sample. A narrow 3×3 range filter stays inside the chart at 8 or more rays. |
 | `curvature` | Four finite differences of surface normals at `curvature_radius_m`. Flat is 0.5, convex is brighter. Unsupported offsets contribute zero. |
 | `thickness` | Inward distance along the High shading normal to the exit of the same oriented closed High component. Divide by `thickness_range_m` and clamp. |

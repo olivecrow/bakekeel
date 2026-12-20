@@ -7,7 +7,8 @@ use std::io::{BufWriter, Write};
 pub(super) struct Format {
     pub stride: usize,
     pub step: usize,
-    pub normal: usize,
+    pub normal_ts: usize,
+    pub normal_os: usize,
     pub ao: usize,
     pub curvature: usize,
     pub thickness: usize,
@@ -25,7 +26,8 @@ impl Format {
             offset
         };
         Self {
-            normal: allocate(Map::NormalTs, 3),
+            normal_ts: allocate(Map::NormalTs, 3),
+            normal_os: allocate(Map::NormalOs, 3),
             ao: allocate(Map::Ao, 1),
             curvature: allocate(Map::Curvature, 1),
             thickness: allocate(Map::Thickness, 1),
@@ -44,9 +46,12 @@ impl Format {
     }
     fn offset(self, source: Source) -> usize {
         match source {
-            Source::R => self.normal,
-            Source::G => self.normal + self.step,
-            Source::B => self.normal + 2 * self.step,
+            Source::R => self.normal_ts,
+            Source::G => self.normal_ts + self.step,
+            Source::B => self.normal_ts + 2 * self.step,
+            Source::OsR => self.normal_os,
+            Source::OsG => self.normal_os + self.step,
+            Source::OsB => self.normal_os + 2 * self.step,
             Source::Ao => self.ao,
             Source::Curvature => self.curvature,
             Source::Thickness => self.thickness,

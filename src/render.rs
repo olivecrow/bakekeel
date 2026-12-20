@@ -5,14 +5,15 @@ use crate::{
     world::{Neighbours, World},
     *,
 };
-use glam::{Vec2, Vec3};
+use glam::{Mat3, Vec2, Vec3};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Default)]
 struct Pixel {
     chart: u32,
     pair: usize,
-    n: Vec3,
+    normal_ts: Vec3,
+    normal_os: Vec3,
     ao: f32,
     curvature: f32,
     thickness: f32,
@@ -212,7 +213,8 @@ struct Context<'a> {
     tracer: &'a Tracer<'a>,
     params: &'a Params,
     dirs: Vec<Vec3>,
-    normal: bool,
+    tangent: bool,
+    normal_to_object: &'a [Mat3],
     curvature: bool,
     thickness: bool,
 }
@@ -259,11 +261,20 @@ impl Context<'_> {
             pixel.back += 1;
             return;
         }
-        if self.normal {
+        if self.tangent {
             let t = interpolate(f.tangent.map(|v| v.truncate()), b);
             let t = (t - n * t.dot(n)).normalize();
             let bitangent = n.cross(t) * f.tangent[0].w;
-            pixel.n += Vec3::new(t.dot(h.normal), bitangent.dot(h.normal), n.dot(h.normal));
+            pixel.normal_ts += Vec3::new(t.dot(h.normal), bitangent.dot(h.normal), n.dot(h.normal));
+        }
+        // Convert each hit before averaging. Non-uniform transforms change
+        // vector length, so normalize each sample in its own object frame.
+        if let Some(&m) = self.normal_to_object.get(r.pair) {
+            pixel.normal_os += if m == Mat3::IDENTITY {
+                h.normal
+            } else {
+                (m * h.normal).normalize()
+            };
         }
         if !self.dirs.is_empty() {
             pixel.ao += ao(self, r.pair, h, near, sub, rotation);
@@ -336,12 +347,14 @@ impl Context<'_> {
                 seen[p.pair].store(true, Ordering::Relaxed);
             }
             let n = p.covered as f32;
-            if self.normal {
-                let mut v = p.n.normalize_or_zero();
-                if v == Vec3::ZERO && p.miss + p.wrong + p.back == 0 {
+            let mut store_normal = |sum: Vec3, offset, flip_y| -> Result<()> {
+                let Some(mut v) = sum.try_normalize() else {
+                    if p.miss + p.wrong + p.back != 0 {
+                        return Ok(()); // Report the projection failure through coverage.
+                    }
                     return Err(reject("NORMAL", "Undefined filtered normal"));
-                }
-                if self.params.normal_y == "-Y" {
+                };
+                if flip_y {
                     v.y = -v.y;
                 }
                 let v = if fmt.step == 1 {
@@ -350,8 +363,15 @@ impl Context<'_> {
                     v * 0.5 + Vec3::splat(0.5)
                 };
                 for (i, c) in v.to_array().into_iter().enumerate() {
-                    fmt.write(dst, fmt.normal + i * fmt.step, c);
+                    fmt.write(dst, offset + i * fmt.step, c);
                 }
+                Ok(())
+            };
+            if fmt.normal_ts != 0 {
+                store_normal(p.normal_ts, fmt.normal_ts, self.params.normal_y == "-Y")?;
+            }
+            if fmt.normal_os != 0 {
+                store_normal(p.normal_os, fmt.normal_os, false)?;
             }
             if fmt.ao != 0 {
                 if samples.is_empty() {
@@ -380,7 +400,7 @@ impl Context<'_> {
         raster: &[RasterFace<'_>],
         fmt: Format,
         seen: &[AtomicBool],
-        band: &[gpu::Output],
+        band: gpu::Band<'_>,
         y0: usize,
     ) -> Result<Coverage> {
         let mut counts = Coverage::default();
@@ -392,35 +412,40 @@ impl Context<'_> {
             }
             let from = (tile.y + dy - y0) * w + tile.x;
             let mut pixels = [Pixel::default(); TILE];
-            for (p, v) in pixels
-                .iter_mut()
-                .zip(&band[from..from + row.len() / fmt.stride])
-            {
-                if v.count > max
-                    || v.face as usize >= raster.len()
-                    || !Vec3::from_array(v.n).is_finite()
-                    || !v.ao.is_finite()
-                    || !v.curvature.is_finite()
-                    || !v.thickness.is_finite()
+            for (dx, p) in pixels[..row.len() / fmt.stride].iter_mut().enumerate() {
+                let i = from + dx;
+                let [id, count, errors] = band.coverage[i];
+                let vector = |plane: &[[f32; 3]]| {
+                    Vec3::from_array(plane.get(i).copied().unwrap_or_default())
+                };
+                let normal_ts = vector(band.normal_ts);
+                let normal_os = vector(band.normal_os);
+                let scalars = vector(band.scalars);
+                if count > max
+                    || id as usize >= raster.len()
+                    || !normal_ts.is_finite()
+                    || !normal_os.is_finite()
+                    || !scalars.is_finite()
                 {
                     return Err(fail(1, "GPU_ERROR", "Invalid GPU pixel"));
                 }
-                if v.count == 0 {
+                if count == 0 {
                     continue;
                 }
-                let face = &raster[v.face as usize];
+                let face = &raster[id as usize];
                 *p = Pixel {
                     chart: face.chart,
                     pair: face.pair,
-                    n: Vec3::from_array(v.n),
-                    ao: v.ao,
-                    curvature: v.curvature,
-                    thickness: v.thickness,
-                    covered: v.count,
-                    miss: v.errors & 255,
-                    wrong: (v.errors >> 8) & 255,
-                    back: (v.errors >> 16) & 255,
-                    missing_exit: v.errors >> 24,
+                    normal_ts,
+                    normal_os,
+                    ao: scalars.x,
+                    curvature: scalars.y,
+                    thickness: scalars.z,
+                    covered: count,
+                    miss: errors & 255,
+                    wrong: (errors >> 8) & 255,
+                    back: (errors >> 16) & 255,
+                    missing_exit: errors >> 24,
                 };
             }
             self.store_row(
@@ -545,6 +570,7 @@ fn filter_ao(
 pub fn render(
     faces: &mut [(usize, Face)],
     tracer: &Tracer,
+    normal_to_object: &[Mat3],
     params: &Params,
     cancel: &AtomicBool,
 ) -> Result<Image> {
@@ -556,7 +582,8 @@ pub fn render(
             #[cfg(bake_gpu)]
             Tracer::Gpu(_) => Vec::new(), // uploaded once per job
         },
-        normal: params.maps.contains(&Map::NormalTs),
+        tangent: params.maps.contains(&Map::NormalTs),
+        normal_to_object,
         curvature: params.maps.contains(&Map::Curvature),
         thickness: params.maps.contains(&Map::Thickness),
     };
@@ -569,7 +596,7 @@ pub fn render(
         let pair = part[0].0;
         let chart_base = raster.len() + 1;
         let mut m = Mesh { faces: part };
-        if ctx.normal {
+        if ctx.tangent {
             bevy_mikktspace::generate_tangents(&mut m)
                 .map_err(|_| reject("TANGENTS", "MikkTSpace failed"))?;
             if m.faces
@@ -617,6 +644,10 @@ pub fn render(
                     cage: f.cage.unwrap_or_default().map(|v| v.to_array()),
                     sign: f.tangent[0].w,
                     root: session.root(r.pair),
+                    object: match normal_to_object.get(r.pair) {
+                        Some(m) if *m != Mat3::IDENTITY => r.pair as u32,
+                        _ => u32::MAX,
+                    },
                     has_cage: f.cage.is_some() as u32,
                     origin: r.origin.to_array(),
                     du: r.du.to_array(),
@@ -734,7 +765,7 @@ pub fn render(
                 }
             }
         }
-        let mut shade = |#[cfg(bake_gpu)] values: Option<&[gpu::Output]>| {
+        let mut shade = |#[cfg(bake_gpu)] values: Option<gpu::Band<'_>>| {
             tiles
                 .par_iter_mut()
                 .filter(|t| !t.faces.is_empty())

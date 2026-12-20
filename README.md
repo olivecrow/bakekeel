@@ -4,7 +4,7 @@
 
 [Agent quick start](AGENT.md) · [Usage and formats](docs/usage.md) · [PolyKeel example](docs/polykeel.md) · [Verification](docs/verification.md)
 
-BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Choose tangent normals, ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set. The default is CPU. Windows source builds offer [GPU acceleration](docs/usage.md#cpu-or-gpu) with automatic DXR and Direct3D 11 selection.
+BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Bake [tangent and object normals](docs/usage.md#choose-normal-maps) separately or together. Add ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set. The default is CPU. Windows source builds offer [GPU acceleration](docs/usage.md#cpu-or-gpu) with automatic DXR and Direct3D 11 selection.
 
 ## Bake the example
 
@@ -35,6 +35,8 @@ Use triangulated OBJ files and a unique, unstacked 0–1 UV layout per set. A Po
 Development happens on `development`. Releases are built from `main` only.
 
 Use Rust 1.94.1 or later and a native C toolchain. Run `cargo build --release --locked`. Substitute `.\target\release\bakekeel.exe` in the commands above. Native Windows builds embed the Direct3D 11 shader. A recent Windows SDK with `dxc.exe` enables DXR in the same binary. See [build options and fallback](docs/usage.md#cpu-or-gpu).
+
+For [both normal maps](examples/job-normals.json), run `.\target\release\bakekeel.exe run --request examples/job-normals.json --json`. Keep only `normal_ts` or `normal_os` in `params.maps` for a single map.
 
 Try [three 16-bit texture sets](examples/job-gpu-sets.json) with `.\target\release\bakekeel.exe run --request examples/job-gpu-sets.json --json`. A GPU job with AO prefers DXR. It switches to Direct3D 11 if DXR is unavailable. Check `result.gpu_api` for the selected path. Small one-shot jobs can finish sooner on the CPU.
 

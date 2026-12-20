@@ -1,6 +1,6 @@
 //! One owner drives a D3D11 immediate context. No window or software device.
 //! A batch can retain the device and shader without retaining job bindings.
-use super::{Constants, Output, capacity};
+use super::{Block, Constants, capacity};
 use crate::{Failure, Result, fail};
 use bytemuck::Pod;
 use windows::{
@@ -154,14 +154,14 @@ impl Compute {
         Ok(())
     }
 
-    pub(super) fn output(&self, pixels: usize) -> Result<Readback<'_>> {
-        capacity::<Output>(pixels)?;
-        let bytes = (pixels * size_of::<Output>()) as u32;
+    pub(super) fn output(&self, blocks: usize) -> Result<Readback<'_>> {
+        capacity::<Block>(blocks)?;
+        let bytes = (blocks * size_of::<Block>()) as u32;
         let target = buffer(
             &self.device,
             D3D11_BUFFER_DESC {
                 ByteWidth: bytes,
-                StructureByteStride: size_of::<Output>() as u32,
+                StructureByteStride: size_of::<Block>() as u32,
                 BindFlags: D3D11_BIND_UNORDERED_ACCESS.0 as u32,
                 MiscFlags: D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32,
                 ..Default::default()
@@ -191,7 +191,7 @@ impl Compute {
             gpu: self,
             target,
             staging,
-            pixels,
+            blocks,
         })
     }
 }
@@ -205,7 +205,7 @@ pub(super) struct Readback<'a> {
     gpu: &'a Compute,
     target: ID3D11Buffer,
     staging: ID3D11Buffer,
-    pixels: usize,
+    blocks: usize,
 }
 
 struct Mapped<'a> {
@@ -280,10 +280,10 @@ impl Readback<'_> {
 
     pub fn read<R>(
         &mut self,
-        pixels: usize,
-        process: impl FnOnce(&[Output]) -> Result<R>,
+        blocks: usize,
+        process: impl FnOnce(&[Block]) -> Result<R>,
     ) -> Result<R> {
-        assert!(pixels <= self.pixels);
+        assert!(blocks <= self.blocks);
         let ctx = &self.gpu.context;
         let mut region = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: Blocking Map waits for the preceding copy of this band.
@@ -296,12 +296,12 @@ impl Readback<'_> {
                 staging: &self.staging,
             };
             self.gpu.device.GetDeviceRemovedReason().map_err(runtime)?;
-            if region.pData.is_null() || !region.pData.cast::<Output>().is_aligned() {
+            if region.pData.is_null() || !region.pData.cast::<Block>().is_aligned() {
                 return Err(fail(1, "GPU_ERROR", "Invalid GPU readback"));
             }
             // The callback cannot return a reference into the mapped memory.
-            let pixels = std::slice::from_raw_parts(region.pData.cast::<Output>(), pixels);
-            process(pixels)
+            let blocks = std::slice::from_raw_parts(region.pData.cast::<Block>(), blocks);
+            process(blocks)
         }
     }
 }

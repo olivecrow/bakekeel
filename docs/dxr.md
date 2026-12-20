@@ -57,7 +57,7 @@ Each host performed 24 full bakes. The DXR host retained 159.1 MiB of RAM and 58
 ## Additional checks
 
 - The [three-set example](../examples/job-gpu-sets.json) writes separate RGB normals and RGBA masks in 16-bit PNGs. The overlapping lid and base cast shadows. The isolated spare remains open.
-- A separate regression test uses four pairs across three sets. Two pairs share an atlas. The test checks all four maps, scalar inversion, 16-bit values between 8-bit codes, per-set coverage and invalid GPU records.
+- A separate regression test uses four pairs across three sets. Two pairs share an atlas. The current test checks both normal spaces, all three scalar maps, scalar inversion, 16-bit values between 8-bit codes, per-set coverage and invalid GPU records.
 - A simulated DXR 1.0 capability report exercised D3D11 on real hardware. A test-only copy looked for an absent D3D12 runtime. The resulting CLI chose D3D11 without changing the job. The regular build has no static dependency on D3D12 or DXC.
 - A Windows build-script test without DXC retained the D3D11 shader. Explicit, PATH and SDK discovery each embedded the same DXR shader.
 - All 84 PNGs across 12 smaller test cases at both depths matched the CPU byte for byte. A two-set PolyKeel input also matched on all six 16-bit PNGs.

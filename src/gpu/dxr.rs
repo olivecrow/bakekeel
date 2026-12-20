@@ -1,7 +1,7 @@
 //! Inline DXR 1.1 AO queries. Primary projections, curvature and thickness
 //! use the same paired hierarchy as D3D11. One BLAS and one TLAS cover all
 //! High meshes for the lifetime of a single job, across all texture sets.
-use super::{Constants, Output, Triangle, capacity};
+use super::{Block, Constants, Triangle, capacity};
 use crate::{Failure, Result, cancelled, fail};
 use bytemuck::Pod;
 use std::{
@@ -118,7 +118,7 @@ struct Hardware {
     stamp: u64,
     root: ID3D12RootSignature,
     pipe: ID3D12PipelineState,
-    inputs: [Option<ID3D12Resource>; 10],
+    inputs: [Option<ID3D12Resource>; 11],
     bottom: Option<ID3D12Resource>,
     // Rust drops fields in declaration order. Unload D3D12 last.
     _runtime: Runtime,
@@ -533,9 +533,9 @@ impl Compute {
         hw.inputs[slot as usize] = Some(res);
         Ok(())
     }
-    pub(super) fn output(&self, pixels: usize) -> Result<Readback<'_>> {
-        capacity::<Output>(pixels)?;
-        let bytes = (pixels * size_of::<Output>()) as u64;
+    pub(super) fn output(&self, blocks: usize) -> Result<Readback<'_>> {
+        capacity::<Block>(blocks)?;
+        let bytes = (blocks * size_of::<Block>()) as u64;
         let hw = self.hw.lock().unwrap();
         let target = hw.buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, UAV)?;
         let staging = hw.buffer(
@@ -547,7 +547,7 @@ impl Compute {
             gpu: self,
             target,
             staging,
-            pixels,
+            blocks,
             in_flight: false,
         })
     }
@@ -556,7 +556,7 @@ pub(super) struct Readback<'a> {
     gpu: &'a Compute,
     target: Res,
     staging: Res,
-    pixels: usize,
+    blocks: usize,
     in_flight: bool,
 }
 impl Readback<'_> {
@@ -564,7 +564,7 @@ impl Readback<'_> {
         let h = self.gpu.hw.lock().unwrap();
         let base = address(h.inputs[0].as_ref().unwrap());
         const _: () = assert!(size_of::<Constants>() == 16 * 4);
-        // SAFETY: The embedded root signature has 16 constants, SRVs t0..t9
+        // SAFETY: The embedded root signature has 16 constants, SRVs t0..t10
         // and UAV u0. Only unused optional SRVs receive a placeholder address.
         // Inputs live through the band fence. Dispatch ranges never overlap.
         unsafe {
@@ -575,8 +575,10 @@ impl Readback<'_> {
                     r.as_ref().map(address).unwrap_or(base),
                 );
             }
-            h.cmd
-                .SetComputeRootUnorderedAccessView(11, address(&self.target));
+            h.cmd.SetComputeRootUnorderedAccessView(
+                1 + h.inputs.len() as u32,
+                address(&self.target),
+            );
             h.cmd
                 .SetComputeRoot32BitConstants(0, 16, ptr::from_ref(s).cast(), 0);
             h.cmd.Dispatch(count, 1, 1);
@@ -606,18 +608,18 @@ impl Readback<'_> {
     }
     pub fn read<R>(
         &mut self,
-        pixels: usize,
-        process: impl FnOnce(&[Output]) -> Result<R>,
+        blocks: usize,
+        process: impl FnOnce(&[Block]) -> Result<R>,
     ) -> Result<R> {
-        assert!(pixels <= self.pixels);
-        let mapped = Mapping::new(&self.staging, pixels * size_of::<Output>(), false)?;
-        let data = mapped.data.cast::<Output>();
+        assert!(blocks <= self.blocks);
+        let mapped = Mapping::new(&self.staging, blocks * size_of::<Block>(), false)?;
+        let data = mapped.data.cast::<Block>();
         if !data.is_aligned() {
             return Err(fail(1, "GPU_ERROR", "Unaligned D3D12 readback"));
         }
         // SAFETY: copy() fenced this many shader-written records. The
         // callback cannot retain a borrow beyond the read-only mapping.
-        process(unsafe { std::slice::from_raw_parts(data, pixels) })
+        process(unsafe { std::slice::from_raw_parts(data, blocks) })
     }
 }
 

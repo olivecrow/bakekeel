@@ -13,12 +13,12 @@ struct Patch { float3 lo; float3 hi; float sine; };
 struct Low {
     Triple p, n, tangent, cage;
     float handedness;
-    uint root, hasCage;
+    uint root, objectIndex, hasCage;
     float2 origin, du, dv;
     uint4 bounds;
 };
 struct Output {
-    float3 n;
+    float3 normalTS, normalOS;
     float ao, curvature, thickness;
     uint face, count, errors;
 };
@@ -32,10 +32,12 @@ StructuredBuffer<float3> directions : register(t5);
 StructuredBuffer<Low> low : register(t6);
 StructuredBuffer<uint2> ranges : register(t7);
 StructuredBuffer<uint> faceIds : register(t8);
-RWStructuredBuffer<Output> result : register(u0);
+StructuredBuffer<Triple> normalToObject : register(t10);
+RWStructuredBuffer<uint3> result : register(u0);
+static const uint TANGENT = 1, OBJECT = 2, SCALARS = 4;
 cbuffer Settings : register(b0) {
     uint width, height, startRow, pixels;
-    uint axisSamples, rays, wantNormal, numClusters;
+    uint axisSamples, rays, planes, numClusters;
     float front, rear, reach, radius;
     float thicknessRange, bias;
     uint patchSize, startPixel;
@@ -255,11 +257,19 @@ void shade(inout Output pixel, Low f, float2 uv, uint sampleId, uint rotation) {
     }
     float3 normal = unitVector(interpolate3(shading[h.id],h.uv));
     float3 p = o+d*h.t;
-    if (wantNormal!=0) {
+    if ((planes & TANGENT)!=0) {
         float3 t = interpolate3(f.tangent,uv);
         t = unitVector(t-n*scalar(t,n));
         float3 b = wedge(n,t)*f.handedness;
-        pixel.n += float3(scalar(t,normal),scalar(b,normal),scalar(n,normal));
+        pixel.normalTS += float3(scalar(t,normal),scalar(b,normal),scalar(n,normal));
+    }
+    if ((planes & OBJECT)!=0) {
+        float3 local = normal;
+        if (f.objectIndex!=NONE) {
+            Triple m = normalToObject[f.objectIndex];
+            local = unitVector(m.a*normal.x + m.b*normal.y + m.c*normal.z);
+        }
+        pixel.normalOS += local;
     }
     if (rays!=0) pixel.ao += occlusion(p,normal,h.id,sampleId,rotation);
     if (radius>0) pixel.curvature += curvatureAt(f.root,p,normal);
@@ -273,7 +283,7 @@ void shade(inout Output pixel, Low f, float2 uv, uint sampleId, uint rotation) {
 groupshared Output partial[64];
 
 #ifdef BAKE_DXR
-[RootSignature("RootConstants(num32BitConstants=16,b0),SRV(t0),SRV(t1),SRV(t2),SRV(t3),SRV(t4),SRV(t5),SRV(t6),SRV(t7),SRV(t8),SRV(t9),UAV(u0)")]
+[RootSignature("RootConstants(num32BitConstants=16,b0),SRV(t0),SRV(t1),SRV(t2),SRV(t3),SRV(t4),SRV(t5),SRV(t6),SRV(t7),SRV(t8),SRV(t9),SRV(t10),UAV(u0)")]
 #endif
 [numthreads(64,1,1)]
 void bake(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex) {
@@ -318,7 +328,8 @@ void bake(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex) {
         [loop] for (uint t=0; t<total; ++t) {
             Output v = partial[lane+t];
             if (v.face==faceId) {
-                pixel.n += v.n;
+                pixel.normalTS += v.normalTS;
+                pixel.normalOS += v.normalOS;
                 pixel.ao += v.ao;
                 pixel.curvature += v.curvature;
                 pixel.thickness += v.thickness;
@@ -329,5 +340,17 @@ void bake(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex) {
         }
         faceId = next;
     }
-    result[idx] = pixel;
+    // Consecutive planes include only the requested sums. See Constants::band.
+    result[idx] = uint3(pixel.face,pixel.count,pixel.errors);
+    uint dst = idx + pixels;
+    if ((planes & TANGENT)!=0) {
+        result[dst] = asuint(pixel.normalTS);
+        dst += pixels;
+    }
+    if ((planes & OBJECT)!=0) {
+        result[dst] = asuint(pixel.normalOS);
+        dst += pixels;
+    }
+    if ((planes & SCALARS)!=0)
+        result[dst] = asuint(float3(pixel.ao,pixel.curvature,pixel.thickness));
 }

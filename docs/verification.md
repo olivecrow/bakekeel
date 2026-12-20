@@ -18,13 +18,30 @@ The [slab](../examples/job.json) covers 147,456 texels and 589,824 spatial sampl
 
 See [time, accuracy and memory](performance.md) for CPU commit `ec6e916`. Both PNG depths passed channel packing, inversion, header checks and chart filtering across tile and band boundaries. Twelve additional cases matched legacy 8-bit pixels. Both depths produced identical pixels with one and twelve workers for each case. The new checker also accepts older results without a recorded bit depth.
 
+## Normal spaces
+
+The [normal example](../examples/job-normals.json) verifies two RGB outputs. Tests cover either map alone, both together, mixed channels, invalid layouts, a mirrored UV seam, both tangent Y signs and a rotated, reflected, non-uniformly scaled slope. The three-set hardware test combines both normals and all three scalars in one job. Two parts on a shared atlas face different directions in the assembly and retain their own local axes.
+
+Across 12 smaller cases at both depths, adding `normal_os` preserved all 84 original PNGs. The 32 additional object normal files matched across CPU, D3D11 and the DXR path.
+
+On the [4K fixtures](dxr.md#full-4k-jobs), 8- and 16-bit normal files matched byte for byte across CPU, D3D11 and the DXR path with AO. Separate D3D11 passes reproduced the joint output. Adding object normals preserved the previous DXR tangent and AO files in all three sets.
+
+With only normals selected, the RTX 3070 used D3D11. The following medians cover the same three 4K sets over three rounds with rotating execution order. Each CLI call used a fresh device. Times include scene preparation and PNG writes. The separate column sums the two single-map times in each round before taking the median.
+
+| Bits | Separate | Together | Time saved |
+| ---: | ---: | ---: | ---: |
+| 8 | 3.127 s | 2.516 s | 19.6% |
+| 16 | 2.940 s | 1.673 s | 43.1% |
+
+A separate double-precision tracer sampled 4,096 interior texels per set, including 128 near the seam. At the same 2×2 sample positions, mean object-normal error ranged from 0.116° to 0.120° at 8 bits and 0.00070° to 0.00075° at 16 bits. Against a denser 32×32 grid, one thin assembly edge differed by about 38° at both depths. Extra precision cannot recover detail missed between samples.
+
 ## Windows GPU selection
 
 See [DXR verification](dxr.md) for the integrated GPU path, availability checks, cross-set AO, memory and 16-bit results. The earlier D3D11 comparisons below remain useful for the fallback path.
 
 ## Direct3D 11 baseline
 
-See [CPU and GPU measurements](gpu.md) for timings, reference errors and memory. The Windows source build exercised both PNG depths, all four maps, packing, projection failures and device reuse with changing inputs. Across 12 additional scenes and sampling configurations, both depths matched CPU coverage and all 84 PNGs. The hardware tests cover grids from 1×1 through 8×8, split rows with 4096 AO rays and empty bands. A Windows console break during a 4K GPU bake returned `CANCELLED` and left no output or staging directory. A CPU-only build verified completed GPU results from both manifest formats. Planning and dry runs do not require hardware.
+See [CPU and GPU measurements](gpu.md) for timings, reference errors and memory. The Windows source build exercised both PNG depths, the original four maps, packing, projection failures and device reuse with changing inputs. Across 12 additional scenes and sampling configurations, both depths matched CPU coverage and all 84 PNGs. The hardware tests cover grids from 1×1 through 8×8, split rows with 4096 AO rays and empty bands. A Windows console break during a 4K GPU bake returned `CANCELLED` and left no output or staging directory. A CPU-only build verified completed GPU results from both manifest formats. Planning and dry runs do not require hardware.
 
 ## Actual mesh exchange
 

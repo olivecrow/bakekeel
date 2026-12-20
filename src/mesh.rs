@@ -1,5 +1,5 @@
 use crate::*;
-use glam::{DVec2, Mat4, Vec2, Vec3, Vec4};
+use glam::{DVec2, Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Default)]
@@ -328,6 +328,9 @@ pub struct Scene {
     pub inputs: BTreeMap<PathBuf, String>,
     pub ids: Vec<String>,
     pub high: Vec<IndexedMesh>,
+    // One matrix per pair only for normal_os. A shared atlas can contain
+    // multiple independent object frames.
+    pub normal_to_object: Vec<Mat3>,
     pub sets: BTreeMap<String, Vec<(usize, Face)>>,
 }
 pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene> {
@@ -354,6 +357,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         inputs,
         ids: vec![],
         high: vec![],
+        normal_to_object: vec![],
         sets: BTreeMap::new(),
     };
     for (i, p) in a.pairs.iter().enumerate() {
@@ -472,6 +476,10 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         let (a, b) = high.bounds();
         if (a - hi).max_element() > reach || (lo - b).max_element() > reach {
             return Err(reject("BOUNDS", "High outside projection bounds"));
+        }
+        if params.maps.contains(&Map::NormalOs) {
+            // Loading applies M^-T to normals. Undo that with M^T, omitting translation.
+            scene.normal_to_object.push(Mat3::from_mat4(m).transpose());
         }
         scene.ids.push(p.id.clone());
         scene
