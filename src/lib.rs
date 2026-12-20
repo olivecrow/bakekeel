@@ -144,6 +144,8 @@ struct Manifest {
     sets: BTreeMap<String, Vec<String>>,
     params: Params,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    position_bounds_m: Option<[[f32; 3]; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_api: Option<GpuApi>,
@@ -157,6 +159,9 @@ struct Manifest {
 }
 impl Manifest {
     fn execution_report(&self, result: &mut Value) {
+        if let Some(bounds) = self.position_bounds_m {
+            result["position_bounds_m"] = json!(bounds);
+        }
         if let Some(analysis) = &self.relief_analysis {
             result["relief_analysis"] = json!(analysis);
         }
@@ -337,6 +342,7 @@ fn coverage_reply(mut result: Value, all: &BTreeMap<String, Coverage>) -> Value 
         sum.uncovered_pixels += c.uncovered_pixels;
         sum.covered_samples += c.covered_samples;
         sum.misses += c.misses;
+        sum.opacity_misses += c.opacity_misses;
         sum.wrong_hits += c.wrong_hits;
         sum.backfaces += c.backfaces;
         sum.missing_exits += c.missing_exits;
@@ -413,6 +419,14 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
                 .map_or(!m.params.relief_bands.is_empty(), |v| {
                     m.params.relief_bands.is_empty() || *v != json!(m.params.relief_bands)
                 })
+            || serde_json::from_value::<Option<[[f32; 3]; 2]>>(report["position_bounds_m"].clone())
+                .map_err(|_| bad())?
+                != m.position_bounds_m
+            || report["bent_space"] != json!(m.params.effective_bent_space())
+            || report["opacity_source"] != json!(m.params.effective_opacity())
+            || serde_json::from_value::<Option<f32>>(report["height_range_m"].clone())
+                .map_err(|_| bad())?
+                != m.params.height_range_m
             || report["gpu_device"] != json!(m.gpu_device)
             || report["gpu_api"] != json!(m.gpu_api)
             || report["gpu_fallback"] != json!(m.gpu_fallback)
@@ -453,6 +467,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         return Err(reject("INPUT_DRIFT", "Source list or digest changed"));
     }
     if m.pair_ids != scene.ids
+        || m.position_bounds_m != scene.position_bounds(&m.params)
         || m.sets != set_ids(&scene)
         || m.coverage.len() != m.sets.len()
         || m.outputs.len() != m.sets.len() * layouts.len()
@@ -466,6 +481,8 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         cancelled(cancel)?;
         let c = m.coverage.get(set).ok_or_else(bad)?;
         if !c.passed()
+            || c.opacity_misses >= c.covered_samples
+            || c.opacity_misses > 0 && (!m.params.projection_mask() || m.params.maps.len() != 1)
             || c.covered_pixels.checked_add(c.uncovered_pixels) != Some(w as u64 * h as u64)
             || c.covered_samples < c.covered_pixels
             || c.covered_samples > c.covered_pixels * (m.params.samples_per_axis as u64).pow(2)
@@ -481,7 +498,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         }
     }
     let mut result = json!({"mode":m.params.mode,"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
-    m.params.report_bands(&mut result);
+    m.params.report_settings(&mut result);
     m.execution_report(&mut result);
     Ok(coverage_reply(result, &m.coverage))
 }
@@ -534,6 +551,7 @@ fn publish(
         pair_ids: scene.ids.clone(),
         sets: set_ids(scene),
         params: params.clone(),
+        position_bounds_m: scene.position_bounds(params),
         gpu_device: None,
         gpu_api: None,
         gpu_fallback: None,
@@ -571,13 +589,19 @@ fn publish(
         let init = m.timings_ms.get("gpu_init").copied().unwrap_or_default();
         m.timings_ms.insert("relief".into(), (ms(t) - init).max(0.));
     }
-    // LOD0 normals are direct raster samples. No rays or acceleration
-    // structures are needed when all requested maps are normals.
+    // Skip acceleration structures for direct LOD0 attributes.
     if params.mode == BakeMode::Lod0
-        && params
-            .maps
-            .iter()
-            .all(|m| matches!(m, Map::NormalTs | Map::NormalOs))
+        && params.maps.iter().all(|m| {
+            matches!(
+                m,
+                Map::NormalTs
+                    | Map::NormalOs
+                    | Map::NormalWs
+                    | Map::Id
+                    | Map::Position
+                    | Map::Opacity
+            )
+        })
     {
         scene.sources.clear();
     }
@@ -622,7 +646,14 @@ fn publish(
 
     for (set, mut faces) in std::mem::take(&mut scene.sets) {
         let t = Instant::now();
-        let image = render::render(&mut faces, &tracer, &scene.normal_to_object, params, cancel)?;
+        let image = render::render(
+            &mut faces,
+            &tracer,
+            &scene.normal_to_object,
+            m.position_bounds_m,
+            params,
+            cancel,
+        )?;
         drop(faces);
         m.timings_ms.insert(format!("{set}/render"), ms(t));
         m.coverage.insert(set.clone(), image.coverage.clone());
@@ -669,7 +700,7 @@ fn publish(
     m.timings_ms.insert("verified".into(), ms(start));
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
     let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
-    m.params.report_bands(&mut result);
+    m.params.report_settings(&mut result);
     m.execution_report(&mut result);
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
@@ -747,7 +778,10 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
             "high_triangles":high_triangles,
             "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()});
-        params.report_bands(&mut result);
+        if let Some(bounds) = scene.position_bounds(&params) {
+            result["position_bounds_m"] = json!(bounds);
+        }
+        params.report_settings(&mut result);
         return Ok((result, vec![]));
     }
     let file_count = scene.sets.len() * layouts.len() + 2;
@@ -767,7 +801,10 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         "high_triangles":high_triangles,
         "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>(),
         "inputs":scene.inputs.keys().filter_map(|p|pathdiff::diff_paths(p,&input_base)).take(16).collect::<Vec<_>>(),"blockers":[]});
-    params.report_bands(&mut data);
+    if let Some(bounds) = scene.position_bounds(&params) {
+        data["position_bounds_m"] = json!(bounds);
+    }
+    params.report_settings(&mut data);
     if scene.inputs.len() > 16 {
         data["inputs_total"] = json!(scene.inputs.len());
         data["truncated"] = json!(true)

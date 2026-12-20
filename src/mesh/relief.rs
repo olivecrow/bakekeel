@@ -530,7 +530,7 @@ mod tests {
                 mesh.faces.push(Triangle {
                     indices,
                     n: [Vec3::Y; 3],
-                    group: 0,
+                    ..Default::default()
                 });
             }
         }

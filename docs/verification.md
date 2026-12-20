@@ -14,6 +14,10 @@ Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1
 
 The [slab](../examples/job.json) covers 147,456 texels and 589,824 spatial samples. The CLI tests also cover single maps, packed channels, inversion, constants, mirrored seams, signed curvature, thickness, two sets and scene occlusion.
 
+## Development mesh maps
+
+Run `cargo test --locked --release --test jobs maps::` from a source checkout. The [CLI tests](../tests/jobs/maps.rs) decode PNG bytes from neutral inputs. They check the full 16-bit transfer, packed LOD0 maps, placement and inverse-transpose normals, signed height clipping, unblended IDs, transparent edges, shared Low bounds and occlusion across sets. Rejections cover missing attributes, unsupported GPU selections, absent visible directions, mixed-map projection misses and modified records. Run the hardware tests separately on a suitable Windows adapter.
+
 ## Development features
 
 Use `describe --json` to check for `self_bake` and `relief_bands`. Beta 2 predates both features.

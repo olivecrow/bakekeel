@@ -14,6 +14,13 @@ struct Pixel {
     pair: usize,
     normal_ts: Vec3,
     normal_os: Vec3,
+    normal_ws: Vec3,
+    bent: Vec3,
+    id: Option<(usize, [u8; 3])>,
+    position: Vec3,
+    height: f32,
+    opacity: f32,
+    opacity_misses: u32,
     ao: f32,
     curvature: f32,
     thickness: f32,
@@ -30,9 +37,15 @@ pub struct Coverage {
     pub uncovered_pixels: u64,
     pub covered_samples: u64,
     pub misses: u64,
+    /// Intentional empty High samples in an opacity-only projection.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub opacity_misses: u64,
     pub wrong_hits: u64,
     pub backfaces: u64,
     pub missing_exits: u64,
+}
+fn zero(n: &u64) -> bool {
+    *n == 0
 }
 impl Coverage {
     pub fn passed(&self) -> bool {
@@ -83,7 +96,7 @@ fn interpolate([a, b, c]: [Vec3; 3], uv: Vec2) -> Vec3 {
     a + (b - a) * uv.x + (c - a) * uv.y
 }
 pub(crate) fn directions(p: &Params) -> impl Iterator<Item = Vec3> {
-    let count = if p.maps.contains(&Map::Ao) {
+    let count = if p.visibility() {
         p.samples_per_axis.pow(2) * p.ao_rays.unwrap()
     } else {
         0
@@ -95,14 +108,14 @@ pub(crate) fn directions(p: &Params) -> impl Iterator<Item = Vec3> {
         Vec3::new(c as f32 * r, s as f32 * r, h2.sqrt())
     })
 }
-fn ao(
+fn visibility(
     ctx: &Context,
     pair: usize,
     h: Hit,
     near: &mut Neighbours,
     sub: usize,
     rotation: usize,
-) -> f32 {
+) -> (f32, Vec3) {
     let max = ctx.params.ao_distance_m.unwrap();
     let stride = ctx.params.samples_per_axis.pow(2) as usize;
     let dirs = &ctx.dirs;
@@ -118,8 +131,8 @@ fn ao(
             .fold(0., f32::max),
     };
     let count = ((dirs.len() as f32 * fraction).ceil() as usize).min(dirs.len());
-    if count <= sub {
-        return 1.;
+    if !ctx.bent && count <= sub {
+        return (1., Vec3::ZERO);
     }
     let (u, v) = h.normal.any_orthonormal_pair();
     let (u, v) = match rotation {
@@ -129,6 +142,32 @@ fn ao(
         _ => (-v, u),
     };
     let mut sum = 0.;
+    if ctx.bent {
+        // Rays beyond the conservative cone are also visible. Count those
+        // directions even though AO can skip their zero occlusion term.
+        let mut visible = Vec3::ZERO;
+        for i in (sub..dirs.len()).step_by(stride) {
+            let local = dirs[i];
+            let d = u * local.x + v * local.y + h.normal * local.z;
+            let mut nearest = max;
+            if i < count {
+                for &id in candidates {
+                    let tree = &trees[id];
+                    if !single.unwrap_or_else(|| tree.cone()).clear(d) {
+                        nearest = tree.distance(h.point, d, BIAS, nearest);
+                    }
+                }
+            }
+            if nearest == max {
+                visible += d;
+            }
+            sum += max - nearest;
+        }
+        return (
+            1. - sum / ((max - BIAS) * (dirs.len() / stride) as f32),
+            visible,
+        );
+    }
     if let Some(cone) = single {
         let tree = &trees[pair];
         for &local in dirs[..count].iter().skip(sub).step_by(stride) {
@@ -137,7 +176,10 @@ fn ao(
                 sum += max - tree.distance(h.point, d, BIAS, max);
             }
         }
-        return 1. - sum / ((max - BIAS) * (dirs.len() / stride) as f32);
+        return (
+            1. - sum / ((max - BIAS) * (dirs.len() / stride) as f32),
+            Vec3::ZERO,
+        );
     }
     for &local in dirs[..count].iter().skip(sub).step_by(stride) {
         let d = u * local.x + v * local.y + h.normal * local.z;
@@ -150,7 +192,10 @@ fn ao(
         }
         sum += max - nearest;
     }
-    1. - sum / ((max - BIAS) * (dirs.len() / stride) as f32)
+    (
+        1. - sum / ((max - BIAS) * (dirs.len() / stride) as f32),
+        Vec3::ZERO,
+    )
 }
 fn curvature(tree: &Tree, h: Hit, r: f32) -> f32 {
     let (u, v) = h.normal.any_orthonormal_pair();
@@ -214,6 +259,10 @@ struct Context<'a> {
     params: &'a Params,
     dirs: Vec<Vec3>,
     tangent: bool,
+    bent: bool,
+    id: bool,
+    position: Option<[Vec3; 2]>,
+    projection_mask: bool,
     normal_to_object: &'a [Mat3],
     curvature: bool,
     thickness: bool,
@@ -238,6 +287,7 @@ impl Context<'_> {
         let world = self.tracer.cpu();
         let h = if p.mode == BakeMode::Lod0 {
             let mut h = Hit::on_surface(pos, n, f.component);
+            h.attributes = f.attributes;
             if let FaceData::Relief(normals) = f.aux {
                 h.mapped = interpolate(normals, b).normalize();
             }
@@ -255,6 +305,8 @@ impl Context<'_> {
                     i != r.pair && t.trace(start, d, 0., len, Mode::Secondary).is_some()
                 }) {
                     pixel.wrong += 1
+                } else if self.projection_mask && p.maps.len() == 1 {
+                    pixel.opacity_misses += 1
                 } else {
                     pixel.miss += 1
                 }
@@ -266,14 +318,45 @@ impl Context<'_> {
             }
             h
         };
-        if self.tangent && p.mode == BakeMode::Lod0 && h.mapped == n {
-            pixel.normal_ts += Vec3::Z;
-        } else if self.tangent {
+        let tangent = |v: Vec3| {
             let t = interpolate(f.tangent.map(|v| v.truncate()), b);
             let t = (t - n * t.dot(n)).normalize();
             let bitangent = n.cross(t) * f.tangent[0].w;
-            pixel.normal_ts += Vec3::new(t.dot(h.mapped), bitangent.dot(h.mapped), n.dot(h.mapped));
+            Vec3::new(t.dot(v), bitangent.dot(v), n.dot(v))
+        };
+        if self.tangent {
+            pixel.normal_ts += if p.mode == BakeMode::Lod0 && h.mapped == n {
+                Vec3::Z
+            } else {
+                tangent(h.mapped)
+            };
         }
+        pixel.normal_ws += h.mapped;
+        if let Some([lo, hi]) = self.position {
+            let extent = hi - lo;
+            let flat = extent.cmpeq(Vec3::ZERO);
+            let normalized = (pos - lo) / Vec3::select(flat, Vec3::ONE, extent);
+            pixel.position += Vec3::select(flat, Vec3::splat(0.5), normalized);
+        }
+        if let Some(range) = p.height_range_m {
+            let signed = (h.point - pos).dot(n);
+            pixel.height += 0.5 + 0.5 * (signed / range).clamp(-1., 1.);
+        }
+        if self.id {
+            // Choose the closest covered subpixel to the center. Break ties
+            // in sample order so categorical colors never mix at boundaries.
+            let s = p.samples_per_axis as usize;
+            let delta = |x: usize| (2 * x + 1).abs_diff(s).pow(2);
+            let rank = (delta(sub % s) + delta(sub / s)) * s * s + sub;
+            if pixel.id.is_none_or(|(best, _)| rank < best) {
+                pixel.id = Some((rank, h.attributes.id));
+            }
+        }
+        pixel.opacity += if self.projection_mask {
+            1.
+        } else {
+            h.attributes.opacity
+        };
         // Convert each hit before averaging. Non-uniform transforms change
         // vector length, so normalize each sample in its own object frame.
         if let Some(&m) = self.normal_to_object.get(r.pair) {
@@ -284,7 +367,15 @@ impl Context<'_> {
             };
         }
         if !self.dirs.is_empty() {
-            pixel.ao += ao(self, r.pair, h, near, sub, rotation);
+            let (ao, visible) = visibility(self, r.pair, h, near, sub, rotation);
+            pixel.ao += ao;
+            if self.bent {
+                pixel.bent += if p.bent_space == Some(BentSpace::Tangent) {
+                    tangent(visible)
+                } else {
+                    visible
+                };
+            }
         }
         if self.curvature {
             pixel.curvature += curvature(&world.trees[r.pair], h, p.curvature_radius_m.unwrap())
@@ -328,6 +419,7 @@ impl Coverage {
         self.covered_pixels += partial.covered_pixels;
         self.covered_samples += partial.covered_samples;
         self.misses += partial.misses;
+        self.opacity_misses += partial.opacity_misses;
         self.wrong_hits += partial.wrong_hits;
         self.backfaces += partial.backfaces;
         self.missing_exits += partial.missing_exits;
@@ -353,10 +445,11 @@ impl Context<'_> {
             counts.covered_pixels += 1;
             counts.covered_samples += p.covered as u64;
             counts.misses += p.miss as u64;
+            counts.opacity_misses += p.opacity_misses as u64;
             counts.wrong_hits += p.wrong as u64;
             counts.backfaces += p.back as u64;
             counts.missing_exits += p.missing_exit as u64;
-            if !seen[p.pair].load(Ordering::Relaxed) {
+            if p.opacity_misses < p.covered && !seen[p.pair].load(Ordering::Relaxed) {
                 seen[p.pair].store(true, Ordering::Relaxed);
             }
             let n = p.covered as f32;
@@ -385,6 +478,39 @@ impl Context<'_> {
             }
             if fmt.normal_os != 0 {
                 store_normal(p.normal_os, fmt.normal_os, false)?;
+            }
+            if fmt.normal_ws != 0 {
+                store_normal(p.normal_ws, fmt.normal_ws, false)?;
+            }
+            if fmt.bent_normal != 0 {
+                if p.bent == Vec3::ZERO && p.miss + p.wrong + p.back == 0 {
+                    return Err(reject(
+                        "NO_VISIBLE_DIRECTION",
+                        "No unoccluded direction at a covered texel. Check bent_normal radius and ray count",
+                    ));
+                }
+                store_normal(
+                    p.bent,
+                    fmt.bent_normal,
+                    self.params.bent_space == Some(BentSpace::Tangent)
+                        && self.params.normal_y == "-Y",
+                )?;
+            }
+            if let Some((_, id)) = p.id {
+                for (i, x) in id.into_iter().enumerate() {
+                    fmt.write(dst, fmt.id + i * fmt.step, x as f32 / 255.);
+                }
+            }
+            if fmt.position != 0 {
+                for (i, x) in (p.position / n).to_array().into_iter().enumerate() {
+                    fmt.write(dst, fmt.position + i * fmt.step, x);
+                }
+            }
+            if fmt.height != 0 {
+                fmt.write(dst, fmt.height, p.height / n);
+            }
+            if fmt.opacity != 0 {
+                fmt.write(dst, fmt.opacity, p.opacity / n);
             }
             if fmt.ao != 0 {
                 if samples.is_empty() {
@@ -459,6 +585,7 @@ impl Context<'_> {
                     wrong: (errors >> 8) & 255,
                     back: (errors >> 16) & 255,
                     missing_exit: errors >> 24,
+                    ..Pixel::default()
                 };
             }
             self.store_row(
@@ -584,6 +711,7 @@ pub fn render(
     faces: &mut [(usize, Face)],
     tracer: &Tracer,
     normal_to_object: &[Mat3],
+    position_bounds: Option<[[f32; 3]; 2]>,
     params: &Params,
     cancel: &AtomicBool,
 ) -> Result<Image> {
@@ -596,6 +724,10 @@ pub fn render(
             Tracer::Gpu(_) => Vec::new(), // uploaded once per job
         },
         tangent: params.maps.contains(&Map::NormalTs),
+        bent: params.maps.contains(&Map::BentNormal),
+        id: params.maps.contains(&Map::Id),
+        position: position_bounds.map(|bounds| bounds.map(Vec3::from_array)),
+        projection_mask: params.projection_mask(),
         normal_to_object,
         curvature: params.maps.contains(&Map::Curvature),
         thickness: params.maps.contains(&Map::Thickness),
@@ -610,7 +742,9 @@ pub fn render(
         let pair = part[0].0;
         let chart_base = raster.len() + 1;
         let mut m = Mesh { faces: part };
-        if ctx.tangent && (params.mode != BakeMode::Lod0 || relief) {
+        if ctx.tangent && (params.mode != BakeMode::Lod0 || relief)
+            || params.bent_space == Some(BentSpace::Tangent)
+        {
             bevy_mikktspace::generate_tangents(&mut m)
                 .map_err(|_| reject("TANGENTS", "MikkTSpace failed"))?;
             if m.faces
@@ -834,7 +968,10 @@ pub fn render(
         .iter()
         .any(|(id, _)| !seen[*id].load(Ordering::Relaxed))
     {
-        return Err(reject("NO_SAMPLES", "A pair covers no texel samples"));
+        return Err(reject(
+            "NO_SAMPLES",
+            "A pair covers no texel samples or has no High hits for the projection mask",
+        ));
     }
     image.coverage.uncovered_pixels = (w * h) as u64 - image.coverage.covered_pixels;
     if image.coverage.passed() {

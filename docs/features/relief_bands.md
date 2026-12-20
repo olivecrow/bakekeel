@@ -1,6 +1,6 @@
 # Normal strength by physical size
 
-Adjust tangent and object normals by physical width and height while retaining the original AO, curvature and thickness.
+Adjust tangent, object and world shading normals by physical width and height while retaining the original AO, curvature and thickness.
 
 Select at least one [normal map](normals.md). Use a triangulated source that resolves the relief and has consistent shading normals. Use the following option in `params`, or try the [ribbed panel](../../examples/job-relief.json) in a fresh output directory.
 
@@ -40,6 +40,6 @@ Filtering follows connected mesh edges on High or on [LOD0 itself](self_bake.md)
 
 Width is the period of surface detail. Height estimates the local peak-to-trough displacement in the selected width range. It measures the local energy of displacements perpendicular to the smoothed mesh and uses their slope to correct for width filtering, calibrated to a sinusoid. A constant High-to-Low offset adds no relief. A shading-only detail on flat geometry has no geometric height. Omit height limits to tune such detail by width. Edges, short ridges, sparse triangulation and mixed frequencies affect the estimate. Check representative areas before choosing tight thresholds.
 
-BakeKeel filters the source once per part before rasterization. CPU jobs use the CPU solver. GPU jobs with [automatic analysis](auto_relief.md) can use double-precision GPU compute for expensive pairs. Only normal directions change. Both spaces use the same adjusted direction, normalized within the original hemisphere. In LOD0 mode tangent normals encode the change relative to the original Low. [Manifests](manifests.md) record the ranges and active filter time under `timings_ms.relief`.
+BakeKeel filters the source once per part before rasterization. CPU jobs use the CPU solver. GPU jobs with [automatic analysis](auto_relief.md) can use double-precision GPU compute for expensive pairs. Only normal directions change. All three spaces use the same adjusted direction, normalized within the original hemisphere. [World normals](normal_ws.md) require CPU. Bent directions, position, signed height, material attributes and projected coverage stay unchanged. In LOD0 mode tangent normals encode the change relative to the original Low. [Manifests](manifests.md) record the ranges and active filter time under `timings_ms.relief`.
 
 [All features](../usage.md)

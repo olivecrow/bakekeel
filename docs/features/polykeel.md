@@ -13,4 +13,6 @@ Keep the exported files in place. List every pair and preserve the original IDs,
 
 In [LOD0 mode](self_bake.md) BakeKeel verifies the Low payloads only. Keep the handoff and selected UV proofs available for result checks.
 
+For [ID](id.md) and [material opacity](opacity.md), add the [source attribute table](triangulated_obj.md) to each selection in the BakeKeel descriptor. Keys must match exported `material_slots`. Leave the handoff and digests intact.
+
 [UV evidence](uv_proof.md) · [Transforms](transform.md) · [Texture sets](texture_sets.md) · [All features](../usage.md)

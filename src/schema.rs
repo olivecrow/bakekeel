@@ -10,7 +10,7 @@ pub fn describe(op: &str) -> Value {
     params["properties"]["bit_depth"] = json!({"type":"integer","enum":[8,16],"default":8,
         "description":"Linear PNG bits per channel across all selected maps."});
     params["properties"]["normal_y"] = json!({"enum":["+Y","-Y"],
-        "description":"Green convention for normal_ts only. normal_os uses the original object XYZ axes."});
+        "description":"Green convention for normal_ts and tangent bent_normal. normal_os uses pair-local XYZ. normal_ws uses placed XYZ."});
     params["properties"]["resolution_px"]["items"] =
         json!({"type":"integer","minimum":1,"maximum":4096});
     params["properties"]["maps"]["uniqueItems"] = json!(true);
@@ -24,7 +24,23 @@ pub fn describe(op: &str) -> Value {
         ]}
     },{
         "if":{"required":["relief_bands"],"properties":{"relief_bands":{"minItems":1}}},
-        "then":{"properties":{"maps":{"contains":{"enum":["normal_ts","normal_os"]}}}}
+        "then":{"properties":{"maps":{"contains":{"enum":["normal_ts","normal_os","normal_ws"]}}}}
+    },{
+        "if":{"properties":{"maps":{"contains":{"const":"height"}}}},
+        "then":{"required":["height_range_m"],"properties":{"mode":{"const":"high_to_low"},"height_range_m":{"type":"number","exclusiveMinimum":0}}},
+        "else":{"properties":{"height_range_m":{"type":"null"}}}
+    },{
+        "if":{"properties":{"maps":{"not":{"contains":{"const":"opacity"}}}}},
+        "then":{"properties":{"opacity_source":{"type":"null"}}}
+    },{
+        "if":{"properties":{"maps":{"not":{"contains":{"const":"bent_normal"}}}}},
+        "then":{"properties":{"bent_space":{"type":"null"}}}
+    },{
+        "if":{"required":["opacity_source"],"properties":{"opacity_source":{"const":"projection"}}},
+        "then":{"properties":{"mode":{"const":"high_to_low"}}}
+    },{
+        "if":{"required":["backend"],"properties":{"backend":{"const":"gpu"}}},
+        "then":{"properties":{"maps":{"items":{"enum":Map::GPU}}}}
     }]);
     for key in ["max_width_m", "max_height_m"] {
         req["$defs"]["ReliefBand"]["properties"][key]["exclusiveMinimum"] = json!(0);
@@ -36,7 +52,7 @@ pub fn describe(op: &str) -> Value {
         json!("^[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.png$");
     req["$defs"]["Layout"]["properties"]["file"]["maxLength"] = json!(120);
     req["$defs"]["Channel"]["not"] = json!({"type":"object","required":["source","invert"],
-        "properties":{"invert":{"const":true},"source":{"enum":["normal_ts.r","normal_ts.g","normal_ts.b","normal_os.r","normal_os.g","normal_os.b"]}}});
+        "properties":{"invert":{"const":true},"source":{"pattern":"\\.[rgb]$"}}});
     let path = json!({"type":"string","minLength":1,"pattern":"\\S","not":{"pattern":"\\u0000"}});
     req["properties"]["request_id"] = path.clone();
     req["properties"]["output_dir"] = path.clone();
@@ -54,6 +70,7 @@ pub fn describe(op: &str) -> Value {
     }
     for (name, required) in [
         ("ao", vec!["ao_distance_m", "ao_rays"]),
+        ("bent_normal", vec!["ao_distance_m", "ao_rays"]),
         ("curvature", vec!["curvature_radius_m"]),
         ("thickness", vec!["thickness_range_m"]),
     ] {
@@ -94,6 +111,10 @@ pub fn describe(op: &str) -> Value {
     }
     properties["relief_bands"] =
         json!({"type":"array", "minItems":1, "maxItems":16, "items":req["$defs"]["ReliefBand"]});
+    properties["height_range_m"] = json!({"type":"number","exclusiveMinimum":0,"maximum":10000});
+    properties["bent_space"] = json!(schema_for!(BentSpace));
+    properties["opacity_source"] = json!(schema_for!(OpacitySource));
+    properties["position_bounds_m"] = json!(schema_for!([[f32; 3]; 2]));
     properties["mode"] = json!({"enum":["high_to_low","lod0"]});
     properties["backend"] = json!({"enum":["cpu","gpu"]});
     properties["gpu_device"] = json!({"type":"string","minLength":1});
@@ -144,5 +165,10 @@ pub fn describe(op: &str) -> Value {
         "handoff_input_schema":schema_for!(provider::HandoffInput),
         "effects":{"reads":reads,"writes":writes,"dry_run":op!="check","replaces_files":false},
         "units":{"distances":"meters","resolution":"pixels","channels":"linear unorm8 or unorm16"},
+        "source_attributes":{"location":"pairs[].source_attributes[material]","source":"High in high_to_low, Low in lod0","required_for":["id","material opacity"]},
+        "position":"Low world XYZ normalized to scene bounds. Constant axes encode 0.5.",
+        "height":"clamp(0.5 + dot(High - Low, LowNormal) / (2 * height_range_m), 0, 1)",
+        "bent_normal":{"distribution":"cosine","visibility":"unblocked to ao_distance_m","default_space":"world"},
+        "opacity":{"default":"material","projection":"High hit mask. Only an opacity-only job permits misses."},
         "ao":{"minimum_m":0.00001,"distribution":"cosine","attenuation":"linear","backfaces":"ignore","spread_deg":180}})
 }

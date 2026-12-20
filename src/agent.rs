@@ -244,7 +244,16 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
             let mut info = json!({"tool":"bakekeel","interface_version":1,"version":VERSION,
             "release_tag":option_env!("KEEL_RELEASE_TAG"),"operations":OPS,"limits":{"request_bytes":MAX_JOB_BYTES},
             "features":["file_jobs","stdin","cpu","full_bake","self_bake","relief_bands","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
-            "modes":["high_to_low","lod0"],"maps":["normal_ts","normal_os","ao","curvature","thickness"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
+            "modes":["high_to_low","lod0"],"maps":schemars::schema_for!(Map).as_value()["enum"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
+            info["platform"]["cpu_maps"] = info["maps"].clone();
+            info["map_options"] = json!({
+                "high_to_low_only":["height"],
+                "projection_opacity_requires_high":true,
+                "source_attributes":["id","opacity"],
+                "opacity_source":["material","projection"],
+                "bent_space":["world","tangent"],
+                "position":"low_world_scene_bbox"
+            });
             info["documentation"] = json!({
                 "index":catalog::INDEX, "list":"describe --features --json",
                 "read":"describe --feature <name> --json"
@@ -254,6 +263,7 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
                     .as_array_mut()
                     .unwrap()
                     .extend([json!("gpu"), json!("auto_relief")]);
+                info["platform"]["gpu_maps"] = json!(Map::GPU);
                 info["platform"]["backends"] = json!(["cpu", "gpu"]);
                 let apis = if cfg!(bake_dxr) {
                     info["features"].as_array_mut().unwrap().push(json!("dxr"));

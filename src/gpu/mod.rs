@@ -254,13 +254,20 @@ impl Session {
             pixels: 0,
             axis: p.samples_per_axis,
             rays: if ao { p.ao_rays.unwrap() } else { 0 },
-            planes: p.maps.iter().fold(0, |bits, map| {
-                bits | match map {
-                    Map::NormalTs => TANGENT,
-                    Map::NormalOs => OBJECT,
-                    Map::Ao | Map::Curvature | Map::Thickness => SCALARS,
-                }
-            }),
+            planes: p.maps.iter().try_fold(0, |bits, map| {
+                Ok(bits
+                    | match map {
+                        Map::NormalTs => TANGENT,
+                        Map::NormalOs => OBJECT,
+                        Map::Ao | Map::Curvature | Map::Thickness => SCALARS,
+                        _ => {
+                            return Err(invalid(
+                                "GPU_MAP_UNSUPPORTED",
+                                "Use backend cpu for this map",
+                            ));
+                        }
+                    })
+            })?,
             clusters,
             front: p.front_m,
             rear: p.rear_m,

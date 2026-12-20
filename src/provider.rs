@@ -17,6 +17,8 @@ pub struct Selection {
     pub set: String,
     pub uv_channel: String,
     pub uv_proof: Option<Proof>,
+    #[serde(default)]
+    pub source_attributes: BTreeMap<String, SourceAttributes>,
 }
 #[derive(Deserialize)]
 struct Placement {
@@ -172,6 +174,7 @@ pub fn parse(
             set: s.set,
             uv_channel: s.uv_channel,
             uv_proof: s.uv_proof,
+            source_attributes: s.source_attributes,
             high,
             low,
             cage,
@@ -278,6 +281,21 @@ fn verified_handoff() {
     fs::write(root.join("provider.json"), stale.to_string()).unwrap();
     assert_eq!(job("plan", q, &root, &flag).0, 3);
     fs::write(root.join("provider.json"), h.to_string()).unwrap();
+    let mut bound = input.clone();
+    bound["pairs"][0]["source_attributes"] = json!({"steel":{"id":[42,77,99],"opacity":0.5}});
+    fs::write(root.join("bake_input.json"), bound.to_string()).unwrap();
+    let mut transfer: Value = serde_json::from_slice(q).unwrap();
+    transfer["output_dir"] = json!("out/bound");
+    transfer["params"]["maps"] = json!(["normal_ws", "id", "opacity", "position"]);
+    transfer["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("outputs");
+    let r = job("run", &serde_json::to_vec(&transfer).unwrap(), &root, &flag);
+    assert_eq!(r.0, 0, "{}", r.1);
+    let check = json!({"interface_version":1,"request_id":"bound","inputs":{"result":"out/bound/keel_result.json"},"params":{}});
+    let r = job("check", &serde_json::to_vec(&check).unwrap(), &root, &flag);
+    assert_eq!(r.1["result"]["files_checked"], 4, "{}", r.1);
     // A self-bake must not open or validate the optional High or cage payload.
     fs::remove_file(root.join("high.obj")).unwrap();
     let mut low_job: Value = serde_json::from_slice(q).unwrap();

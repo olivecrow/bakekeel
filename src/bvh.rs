@@ -42,6 +42,7 @@ pub struct Tree<'a> {
 }
 #[derive(Clone, Copy)]
 pub struct Hit {
+    pub attributes: crate::mesh::Attributes,
     pub distance: f32,
     pub point: Vec3,
     pub normal: Vec3,
@@ -55,6 +56,7 @@ impl Hit {
         Self {
             point,
             normal,
+            attributes: Default::default(),
             mapped: normal,
             group: group as usize,
             distance: 0.,
@@ -277,6 +279,7 @@ impl<'a> Tree<'a> {
                     normal
                 };
                 Hit {
+                    attributes: f.attributes,
                     point: origin + dir * distance,
                     distance,
                     back,

@@ -8,6 +8,27 @@ BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes.
 
 On `development`, [bake LOD0 alone](docs/features/self_bake.md) or [adjust normal strength by physical width and height](docs/features/relief_bands.md). Windows GPU jobs can [choose CPU or GPU analysis per pair](docs/features/auto_relief.md). Check `describe --json` for `self_bake`, `relief_bands` and `auto_relief`. These options are absent from the published beta 2.
 
+## Development mesh maps
+
+The development CPU CLI covers the ten [Painter mesh map categories](https://experienceleague.adobe.com/en/docs/substance-3d/bakers/getting-started/software-interface/substance-3d-painter) plus [pair-local normals](docs/features/normal_os.md). It produces linear data for later texturing. Modeling, UV edits, painting and material authoring stay outside the tool. Use prepared OBJ files independently of other tools. These additions require a source build. Discover them by map ID before use.
+
+| Sample | Expected files per set | Source |
+| --- | --- | --- |
+| [All maps](examples/job-maps.json) | 11 separate 16-bit PNGs | Closed High, Low and [source attributes](examples/maps.json) |
+| [LOD0](examples/job-maps-lod0.json) | 5 packed 8-bit PNGs | Open Low and [source attributes](examples/maps-lod0.json) |
+| [Silhouette](examples/job-mask.json) | 1 grayscale PNG | A High triangle over the Low slab |
+
+From the development checkout with a fresh output directory, run
+
+```powershell
+cargo build --locked --release
+.\target\release\bakekeel.exe plan --request examples/job-maps.json --json
+.\target\release\bakekeel.exe run --request examples/job-maps.json --json
+.\target\release\bakekeel.exe check --request examples/verify-maps.json --json
+```
+
+Replace `maps` in both filenames with `maps-lod0` or `mask` to try the other examples. Check [map prerequisites and limits](docs/usage.md#maps). BakeKeel uses its own algorithms, including metric [thickness](docs/features/thickness.md). The GPU paths retain their original five maps.
+
 ## Get the Windows CLI from a terminal
 
 The published Windows x64 archive needs no installer. In PowerShell from an empty folder, use GitHub CLI to download this beta and verify the exact archive before extraction.
@@ -63,7 +84,7 @@ Use the [feature index](docs/usage.md) or query the executable offline. These co
 
 ## More examples
 
-For [both normal maps](examples/job-normals.json), run `.\bakekeel.exe run --request examples/job-normals.json --json`. Keep only `normal_ts` or `normal_os` in `params.maps` for a single map.
+For [tangent and object normals](examples/job-normals.json), run `.\bakekeel.exe run --request examples/job-normals.json --json`. Keep only `normal_ts` or `normal_os` in `params.maps` for a single map.
 
 Try [three 16-bit texture sets](examples/job-gpu-sets.json) with `.\bakekeel.exe run --request examples/job-gpu-sets.json --json`. A GPU job with AO prefers DXR. It switches to Direct3D 11 if DXR is unavailable. Check `result.gpu_api` for the selected path. Small one-shot jobs can finish sooner on the CPU.
 

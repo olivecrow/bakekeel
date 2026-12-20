@@ -12,6 +12,14 @@
 8. **Keep all four independent.** No sibling checkout, binary, private guide, engine or running service is a required dependency. Test standalone jobs with neutral inputs. Keep file exchange optional. Without PolyKeel, WorldYard can model with Blender (including external Blender MCP), Three.js or another modeler. Without BakeKeel use a capable baker such as TextureCraft or Substance Painter. Without UVKeel use Blender, Three.js with suitable UV tooling or another UV author. Verify the same deliverables and disclose missing coverage.
 9. **Keep WorldYard development current.** When a Keel capability, interface, packaging or limitation changes, update the corresponding WorldYard `development` discovery and workflow guidance alongside it. Compare actual build discovery and examples, including pending changes. Distinguish development-only functionality from verified releases. Keep private material out of public repositories. If the private checkout is unavailable, record the precise follow-up without blocking standalone use.
 
+## Product boundary
+
+WorldYard supplies production guidance. PolyKeel creates and inspects geometry. UVKeel authors and validates UVs. BakeKeel bakes and verifies mesh maps for subsequent texturing. Keep each independently usable with neutral files.
+
+Accept finished triangulated meshes, existing Low UVs, optional High and cage, placement, source material IDs and opacity, sampling and output settings. Write only linear mesh-map PNGs and job records. Keep relief processing tied to measured geometry and normal outputs. Pack only selected bake channels and binary constants. No mesh or UV editing, painting, materials, texture transfer, layers, procedural texturing, smart masks or engine import. Decline extensions outside this boundary at validation, including requests disguised as packing or filters.
+
+Compare discovery, schemas, examples, guides, package contents and decoded file pixels after changes. Exercise LOD0 and High transfer, local versus placed normals, closed and open sources, occlusion, missing attributes, set boundaries, padding and precision. Check failure exits and no partial publication. Retain earlier v1 requests and verify both result manifests. Record exact capability changes for the WorldYard maintainer when integration is handled separately.
+
 ## Working in BakeKeel
 
 Use [the quick start](AGENT.md) and [feature index](docs/usage.md). Build with `cargo build --locked --release`. Run `cargo test --locked --release --workspace` and check the CLI from a fresh directory. Verify CPU jobs first. Report the actual GPU backend when used. Keep the full bake and manifest checks working without any external modeler.

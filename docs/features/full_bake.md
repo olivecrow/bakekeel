@@ -30,4 +30,6 @@ Keep `normal_y` as `"+Y"` or `"-Y"` even for scalar and object-only jobs. Omit u
 
 All pairs and [texture sets](texture_sets.md) are recomputed. The default `high_to_low` mode requires High and Low inputs. For Low alone choose [LOD0 self-baking](self_bake.md). Both modes reject part filters, regions, reuse and `if_revision`.
 
+The [complete CPU example](../../examples/job-maps.json) adds [placed normals](normal_ws.md), [ID](id.md), [position](position.md), [signed height](height.md), [bent normals](bent_normal.md) and [opacity](opacity.md). Run its [check](../../examples/verify-maps.json) to verify all eleven files.
+
 [All features](../usage.md)

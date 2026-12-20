@@ -316,7 +316,7 @@ mod tests {
             mesh.faces.push(Triangle {
                 indices: [0, i + 1, (i + 1) % 128 + 1],
                 n: [Vec3::Y; 3],
-                group: 0,
+                ..Default::default()
             });
         }
         let cancel = AtomicBool::new(false);

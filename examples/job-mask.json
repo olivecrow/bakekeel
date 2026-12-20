@@ -1,0 +1,9 @@
+{
+  "interface_version":1, "request_id":"mask",
+  "inputs":{"asset":"mask.json"}, "output_dir":"out/mask",
+  "params":{
+    "maps":["opacity"],"opacity_source":"projection",
+    "front_m":0.004,"rear_m":0.004,
+    "resolution_px":[128,128],"normal_y":"+Y","padding_px":4,"samples_per_axis":4
+  }
+}

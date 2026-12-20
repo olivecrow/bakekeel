@@ -16,4 +16,6 @@ Every set is evaluated. The default [High to Low mode](full_bake.md) still requi
 
 To modify normal strength without moving the mesh, apply [width and height ranges](relief_bands.md). The tangent map then represents the difference from the original Low frame. Try the [two-height example](relief_bands.md#two-heights-in-one-lod0-job) with one Low mesh and two sets.
 
+Use the [packed CPU example](../../examples/job-maps-lod0.json) with [verify-maps-lod0.json](../../examples/verify-maps-lod0.json). It includes [world normals](normal_ws.md), [position](position.md), [bent normals](bent_normal.md), [ID](id.md) and [material opacity](opacity.md). Height and projection opacity require a separate High mesh.
+
 [All features](../usage.md)

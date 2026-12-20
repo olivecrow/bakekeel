@@ -11,6 +11,12 @@ pub enum Map {
     Ao,
     Curvature,
     Thickness,
+    NormalWs,
+    Id,
+    Position,
+    Height,
+    BentNormal,
+    Opacity,
 }
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -26,6 +32,34 @@ pub enum Source {
     OsG,
     #[serde(rename = "normal_os.b")]
     OsB,
+    #[serde(rename = "normal_ws.r")]
+    WsR,
+    #[serde(rename = "normal_ws.g")]
+    WsG,
+    #[serde(rename = "normal_ws.b")]
+    WsB,
+    #[serde(rename = "id.r")]
+    IdR,
+    #[serde(rename = "id.g")]
+    IdG,
+    #[serde(rename = "id.b")]
+    IdB,
+    #[serde(rename = "position.r")]
+    PositionR,
+    #[serde(rename = "position.g")]
+    PositionG,
+    #[serde(rename = "position.b")]
+    PositionB,
+    #[serde(rename = "height")]
+    Height,
+    #[serde(rename = "bent_normal.r")]
+    BentR,
+    #[serde(rename = "bent_normal.g")]
+    BentG,
+    #[serde(rename = "bent_normal.b")]
+    BentB,
+    #[serde(rename = "opacity")]
+    Opacity,
     #[serde(rename = "ao")]
     Ao,
     #[serde(rename = "curvature")]
@@ -55,6 +89,41 @@ pub enum BakeMode {
     #[default]
     HighToLow,
     Lod0,
+}
+
+impl Map {
+    pub(crate) const GPU: [Self; 5] = [
+        Self::NormalTs,
+        Self::NormalOs,
+        Self::Ao,
+        Self::Curvature,
+        Self::Thickness,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OpacitySource {
+    Material,
+    Projection,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BentSpace {
+    World,
+    Tangent,
+}
+
+/// Supplied data for a source material slot. No MTL or texture evaluation.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAttributes {
+    /// Linear categorical RGB bytes.
+    pub id: Option<[u8; 3]>,
+    /// Linear opacity. Zero is fully transparent.
+    #[schemars(range(min = 0, max = 1))]
+    pub opacity: Option<f32>,
 }
 
 /// Explicit execution choice. A requested GPU run never falls back to CPU.
@@ -119,10 +188,20 @@ pub struct Params {
     /// Defaults to CPU. GPU jobs prefer DXR for AO and use D3D11 otherwise.
     #[serde(default)]
     pub backend: Backend,
-    /// Select normal_ts (Low MikkTSpace), normal_os (pair-local XYZ), or both alongside scalar maps.
-    #[schemars(length(min = 1, max = 5))]
+    /// CPU supports every map. GPU supports normal_ts, normal_os, ao, curvature and thickness.
+    #[schemars(length(min = 1, max = 11))]
     pub maps: Vec<Map>,
-    /// Disjoint width and height ranges for normal_ts and normal_os only.
+    /// Symmetric signed distance in meters for height, positive along the Low normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 10000))]
+    pub height_range_m: Option<f32>,
+    /// Material uses the source slot opacity (default). Projection uses High hit coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity_source: Option<OpacitySource>,
+    /// World (default) or Low tangent space for bent_normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bent_space: Option<BentSpace>,
+    /// Disjoint width and height ranges for normal_ts, normal_os and normal_ws.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 16))]
     pub relief_bands: Vec<ReliefBand>,
@@ -144,7 +223,7 @@ pub struct Params {
     #[serde(default)]
     #[schemars(range(min = 0, max = 10000))]
     pub rear_m: f32,
-    /// Required for AO, in meters, greater than 0.00001.
+    /// Required for ao or bent_normal, in meters, greater than 0.00001.
     #[schemars(range(max = 10000))]
     pub ao_distance_m: Option<f32>,
     #[schemars(range(min = 1, max = 4096))]
@@ -197,10 +276,39 @@ impl Params {
         self.relief_bands.iter().any(|band| band.strength != 1.)
     }
 
-    pub(crate) fn report_bands(&self, result: &mut Value) {
+    pub(crate) fn effective_bent_space(&self) -> Option<BentSpace> {
+        self.maps
+            .contains(&Map::BentNormal)
+            .then_some(self.bent_space.unwrap_or(BentSpace::World))
+    }
+
+    pub(crate) fn effective_opacity(&self) -> Option<OpacitySource> {
+        self.maps
+            .contains(&Map::Opacity)
+            .then_some(self.opacity_source.unwrap_or(OpacitySource::Material))
+    }
+
+    pub(crate) fn report_settings(&self, result: &mut Value) {
+        if let Some(range) = self.height_range_m {
+            result["height_range_m"] = json!(range);
+        }
+        if let Some(space) = self.effective_bent_space() {
+            result["bent_space"] = json!(space);
+        }
+        if let Some(source) = self.effective_opacity() {
+            result["opacity_source"] = json!(source);
+        }
         if !self.relief_bands.is_empty() {
             result["relief_bands"] = json!(self.relief_bands);
         }
+    }
+
+    pub(crate) fn projection_mask(&self) -> bool {
+        self.opacity_source == Some(OpacitySource::Projection)
+    }
+
+    pub(crate) fn visibility(&self) -> bool {
+        self.maps.contains(&Map::Ao) || self.maps.contains(&Map::BentNormal)
     }
 
     pub fn layouts(&self) -> Result<Vec<Layout>> {
@@ -212,9 +320,56 @@ impl Params {
             );
         }
         let selected: BTreeSet<_> = self.maps.iter().copied().collect();
+        if self.backend == Backend::Gpu && selected.iter().any(|m| !Map::GPU.contains(m)) {
+            return Err(invalid(
+                "GPU_MAP_UNSUPPORTED",
+                "Use backend cpu for normal_ws, id, position, height, bent_normal or opacity",
+            )
+            .at("params.backend"));
+        }
+        if self.mode == BakeMode::Lod0 && selected.contains(&Map::Height) {
+            return Err(invalid(
+                "HEIGHT_REQUIRES_HIGH",
+                "Signed displacement requires a High source",
+            )
+            .at("params.maps"));
+        }
+        if selected.contains(&Map::Height) != self.height_range_m.is_some()
+            || self
+                .height_range_m
+                .is_some_and(|r| !(r > 0. && r <= 10000.))
+        {
+            return Err(invalid(
+                "HEIGHT_RANGE",
+                "For height supply height_range_m in (0,10000]",
+            )
+            .at("params.height_range_m"));
+        }
+        if self.opacity_source.is_some() && !selected.contains(&Map::Opacity)
+            || self.projection_mask() && self.mode == BakeMode::Lod0
+        {
+            return Err(invalid("OPACITY_SOURCE", "Select opacity. Projection requires high_to_low. For lod0 provide material opacity").at("params.opacity_source"));
+        }
+        if self.bent_space.is_some() && !selected.contains(&Map::BentNormal) {
+            return Err(
+                invalid("BENT_SPACE", "Select bent_normal to specify bent_space")
+                    .at("params.bent_space"),
+            );
+        }
+        if selected.contains(&Map::BentNormal)
+            && (self.ao_rays.is_none() || self.ao_distance_m.is_none())
+        {
+            return Err(invalid(
+                "BENT_SAMPLING",
+                "Bent normals require ao_rays and ao_distance_m",
+            )
+            .at("params"));
+        }
         if !self.relief_bands.is_empty()
             && (self.relief_bands.len() > 16
-                || !(selected.contains(&Map::NormalTs) || selected.contains(&Map::NormalOs))
+                || !(selected.contains(&Map::NormalTs)
+                    || selected.contains(&Map::NormalOs)
+                    || selected.contains(&Map::NormalWs))
                 || self.relief_bands.iter().enumerate().any(|(i, b)| {
                     !b.valid() || self.relief_bands[..i].iter().any(|a| b.overlaps(a))
                 }))
@@ -257,6 +412,12 @@ impl Params {
                     let (name, src) = match m {
                         Map::NormalTs => ("normal_ts", vec![R, G, B]),
                         Map::NormalOs => ("normal_os", vec![OsR, OsG, OsB]),
+                        Map::NormalWs => ("normal_ws", vec![WsR, WsG, WsB]),
+                        Map::Id => ("id", vec![IdR, IdG, IdB]),
+                        Map::Position => ("position", vec![PositionR, PositionG, PositionB]),
+                        Map::Height => ("height", vec![Height]),
+                        Map::BentNormal => ("bent_normal", vec![BentR, BentG, BentB]),
+                        Map::Opacity => ("opacity", vec![Opacity]),
                         Map::Ao => ("ao", vec![Ao]),
                         Map::Curvature => ("curvature", vec![Curvature]),
                         Map::Thickness => ("thickness", vec![Thickness]),
@@ -288,17 +449,30 @@ impl Params {
                         return Err(invalid("INVALID_CONSTANT", "Only 0 and 1 are supported"));
                     }
                     Channel::Modified {
-                        source: R | G | B | OsR | OsG | OsB,
+                        source:
+                            R | G | B | OsR | OsG | OsB | WsR | WsG | WsB | BentR | BentG | BentB,
                         invert: true,
                     } => {
                         return Err(invalid(
                             "NORMAL_INVERT",
-                            "Normal components cannot be inverted. normal_y affects normal_ts only.",
+                            "Normal components cannot be inverted. normal_y affects tangent space only.",
                         ));
+                    }
+                    Channel::Modified {
+                        source: IdR | IdG | IdB | PositionR | PositionG | PositionB,
+                        invert: true,
+                    } => {
+                        return Err(invalid("VECTOR_INVERT", "Invert scalar maps only"));
                     }
                     Channel::Plain(s) | Channel::Modified { source: s, .. } => match s {
                         R | G | B => Map::NormalTs,
                         OsR | OsG | OsB => Map::NormalOs,
+                        WsR | WsG | WsB => Map::NormalWs,
+                        IdR | IdG | IdB => Map::Id,
+                        PositionR | PositionG | PositionB => Map::Position,
+                        Height => Map::Height,
+                        BentR | BentG | BentB => Map::BentNormal,
+                        Opacity => Map::Opacity,
                         Ao => Map::Ao,
                         Curvature => Map::Curvature,
                         Thickness => Map::Thickness,
@@ -353,6 +527,9 @@ pub struct Pair {
     pub high: Option<String>,
     pub low: String,
     pub materials: Vec<String>,
+    /// Optional source data keyed by exact OBJ material name.
+    #[serde(default)]
+    pub source_attributes: BTreeMap<String, SourceAttributes>,
     pub uv_channel: String,
     pub cage: Option<String>,
     pub transform: Option<[[f32; 4]; 4]>,

@@ -14,6 +14,7 @@ pub enum FaceData {
 
 #[derive(Clone, Copy, Default)]
 pub struct Face {
+    pub attributes: Attributes,
     pub p: [Vec3; 3],
     pub n: [Vec3; 3],
     pub uv: [Vec2; 3],
@@ -51,8 +52,15 @@ impl bevy_mikktspace::Geometry for Mesh<'_> {
 }
 // Keep High geometry indexed. Only Low needs texture coordinates,
 // tangent frames and cage storage. Indices are validated at parse time.
+#[derive(Clone, Copy, Default)]
+pub struct Attributes {
+    pub id: [u8; 3],
+    pub opacity: f32,
+}
+
 #[derive(Default)]
 pub struct Triangle {
+    pub attributes: Attributes,
     pub n: [Vec3; 3],
     indices: [u32; 3],
     pub group: u32,
@@ -100,7 +108,7 @@ fn idx(s: &str, n: usize) -> Option<usize> {
     };
     (j < n).then_some(j)
 }
-fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> {
+fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4, params: &Params) -> Result<IndexedMesh> {
     let src = std::str::from_utf8(bytes).map_err(|_| reject("OBJ_FORMAT", "Expected UTF-8 OBJ"))?;
     let normal = m.inverse().transpose();
     let mut pos = Vec::new();
@@ -110,6 +118,14 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> 
     let mut uvs = Vec::new();
     let sign = m.determinant().signum();
     let mut material = None;
+    let source = role
+        == if params.mode == BakeMode::Lod0 {
+            "low"
+        } else {
+            "high"
+        };
+    let id = source && params.maps.contains(&Map::Id);
+    let opacity = source && params.maps.contains(&Map::Opacity) && !params.projection_mask();
     for (line, s) in src.lines().enumerate() {
         let s = s.split('#').next().unwrap().trim();
         if s.is_empty() {
@@ -155,6 +171,31 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> 
                     return Err(reject("MATERIAL", "Unknown or ambiguous OBJ material"));
                 }
                 let mut tri = Triangle::default();
+                if id || opacity {
+                    let slot = material.unwrap_or(&pair.materials[0]);
+                    let data = pair.source_attributes.get(slot);
+                    let missing = |code, key: &str| {
+                        reject(
+                            code,
+                            format!(
+                                "Pair {} {role} line {} needs {key} for material {slot}",
+                                pair.id,
+                                line + 1
+                            ),
+                        )
+                        .at("pairs.source_attributes")
+                    };
+                    if id {
+                        tri.attributes.id = data
+                            .and_then(|a| a.id)
+                            .ok_or_else(|| missing("MISSING_ID", "id"))?;
+                    }
+                    if opacity {
+                        tri.attributes.opacity = data
+                            .and_then(|a| a.opacity)
+                            .ok_or_else(|| missing("MISSING_OPACITY", "opacity"))?;
+                    }
+                }
                 let mut uv_tri = [Vec2::ZERO; 3];
                 let mut corners = rest.split_whitespace();
                 for (j, uv_corner) in uv_tri.iter_mut().enumerate() {
@@ -347,6 +388,21 @@ pub struct Scene {
     pub normal_to_object: Vec<Mat3>,
     pub sets: BTreeMap<String, Vec<(usize, Face)>>,
 }
+impl Scene {
+    // Position describes the placed receiver. A shared range keeps gradients
+    // continuous between texture sets and independent of High or cage extent.
+    pub fn position_bounds(&self, params: &Params) -> Option<[[f32; 3]; 2]> {
+        if !params.maps.contains(&Map::Position) {
+            return None;
+        }
+        let (lo, hi) = self.sets.values().flatten().flat_map(|(_, f)| f.p).fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), p| (lo.min(p), hi.max(p)),
+        );
+        Some([lo.to_array(), hi.to_array()])
+    }
+}
+
 pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene> {
     let asset = asset.canonicalize().map_err(input_error)?;
     let root = asset
@@ -393,6 +449,17 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
                 "Invalid ID, set collision, UV name, cage or material list",
             ));
         }
+        for (slot, data) in &p.source_attributes {
+            if !p.materials.contains(slot)
+                || data.opacity.is_some_and(|v| !(0.0..=1.0).contains(&v))
+            {
+                return Err(invalid(
+                    "SOURCE_ATTRIBUTES",
+                    "Use a declared material slot and linear opacity in [0,1]",
+                )
+                .at("pairs.source_attributes"));
+            }
+        }
         let m = p
             .transform
             .map(|v| Mat4::from_cols_array_2d(&v).transpose())
@@ -428,7 +495,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             {
                 return Err(reject("INPUT_DRIFT", name));
             }
-            let obj = parse(&bytes, role, p, m)?;
+            let obj = parse(&bytes, role, p, m, params)?;
             if role == "low" {
                 let verified = match &p.uv_proof {
                     None => p.uv_channel == "uv0",
@@ -526,6 +593,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         let start = faces.len();
         faces.extend(low.faces.iter().enumerate().map(|(j, f)| {
             let face = Face {
+                attributes: f.attributes,
                 p: low.points(f),
                 n: f.n,
                 uv: low.uvs[j],
@@ -592,7 +660,7 @@ mod tests {
                     mesh.faces.push(Triangle {
                         indices,
                         n: [Vec3::Y; 3],
-                        group: 0,
+                        ..Default::default()
                     });
                 }
             }

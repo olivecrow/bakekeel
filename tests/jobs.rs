@@ -96,14 +96,26 @@ fn discovery_and_recovery() {
     let (d, _, mut q) = setup();
     let r = command(d.path(), &["describe", "--json"], "", 0);
     assert_eq!(r["operations"], json!(["plan", "run", "check"]));
-    let maps = json!(["normal_ts", "normal_os", "ao", "curvature", "thickness"]);
+    let maps = json!([
+        "normal_ts",
+        "normal_os",
+        "ao",
+        "curvature",
+        "thickness",
+        "normal_ws",
+        "id",
+        "position",
+        "height",
+        "bent_normal",
+        "opacity"
+    ]);
     assert_eq!(r["maps"], maps);
     assert_eq!(r["release_tag"], json!(option_env!("KEEL_RELEASE_TAG")));
     for op in ["plan", "run", "check"] {
         let r = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
         let defs = &r["request_schema"]["$defs"];
         assert_eq!(defs["Map"]["enum"], maps);
-        assert_eq!(defs["Params"]["properties"]["maps"]["maxItems"], 5);
+        assert_eq!(defs["Params"]["properties"]["maps"]["maxItems"], 11);
         for channel in ["normal_os.r", "normal_os.g", "normal_os.b"] {
             assert!(
                 defs["Source"]["enum"]
@@ -1340,6 +1352,9 @@ fn lod0_closed_shells_cross_uv_seams_and_sets() {
 fn lod0_gpu_matches_cpu() {
     lod0_plate_jobs(true)
 }
+
+#[path = "jobs/maps.rs"]
+mod maps;
 
 #[path = "jobs/relief.rs"]
 mod relief;

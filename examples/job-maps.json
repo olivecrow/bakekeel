@@ -1,0 +1,14 @@
+{
+  "interface_version": 1, "request_id": "maps",
+  "inputs": {"asset":"maps.json"}, "output_dir":"out/maps",
+  "params": {
+    "backend":"cpu", "mode":"high_to_low",
+    "maps":["normal_ts","normal_ws","id","ao","curvature","position","thickness","height","bent_normal","opacity","normal_os"],
+    "bit_depth":16, "resolution_px":[128,128], "normal_y":"+Y",
+    "padding_px":8, "samples_per_axis":2,
+    "front_m":0.004, "rear_m":0.004, "height_range_m":0.004,
+    "ao_distance_m":0.02, "ao_rays":64, "bent_space":"world",
+    "curvature_radius_m":0.002, "thickness_range_m":0.02,
+    "opacity_source":"material"
+  }
+}

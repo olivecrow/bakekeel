@@ -1,0 +1,16 @@
+{
+  "interface_version":1, "request_id":"maps-lod0",
+  "inputs":{"asset":"maps-lod0.json"}, "output_dir":"out/maps-lod0",
+  "params":{
+    "mode":"lod0","maps":["normal_ws","position","bent_normal","id","opacity","normal_ts","ao","curvature"],
+    "resolution_px":[128,128],"normal_y":"+Y","padding_px":8,"samples_per_axis":2,
+    "ao_distance_m":0.02,"ao_rays":64,"bent_space":"tangent","curvature_radius_m":0.002,
+    "outputs":[
+      {"file":"labels.png","channels":["id.r","id.g","id.b","opacity"]},
+      {"file":"world.png","channels":["normal_ws.r","normal_ws.g","normal_ws.b","ao"]},
+      {"file":"position.png","channels":["position.r","position.g","position.b","curvature"]},
+      {"file":"bent.png","channels":["bent_normal.r","bent_normal.g","bent_normal.b"]},
+      {"file":"normal.png","channels":["normal_ts.r","normal_ts.g","normal_ts.b"]}
+    ]
+  }
+}

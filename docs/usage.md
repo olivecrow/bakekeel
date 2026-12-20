@@ -62,9 +62,20 @@ The first command lists build capabilities. The second returns every feature ID,
 - [`normal_ts`](features/normal_ts.md) — Bake source shading into the Low MikkTSpace frame with mirrored UV signs and a selectable Y convention.
 - [`normal_os`](features/normal_os.md) — Encode each pair’s local source shading normal in XYZ, even when placed parts share an atlas.
 - [`normals`](features/normals.md) — Write tangent and object normals from shared surface samples with separate vector averaging.
-- [`relief_bands`](features/relief_bands.md) — Adjust tangent and object normals by physical width and height while retaining the original AO, curvature and thickness.
+- [`relief_bands`](features/relief_bands.md) — Adjust tangent, object and world shading normals by physical width and height while retaining the original AO, curvature and thickness.
 
 ## Maps
+
+The [CPU example](../examples/job-maps.json) combines all ten [Painter mesh map categories](https://experienceleague.adobe.com/en/docs/substance-3d/bakers/getting-started/software-interface/substance-3d-painter) and the separate pair-local normal. BakeKeel has its own sampling, normalization and input rules. Check the guide for each map. The following six maps require the development CPU path.
+
+- [`normal_ws`](features/normal_ws.md) — Store the placed source shading normal along world X, Y and Z.
+- [`id`](features/id.md) — Copy categorical RGB bytes from the source face material without blending labels.
+- [`position`](features/position.md) — Normalize placed Low XYZ against one bounding box across all texture sets.
+- [`height`](features/height.md) — Measure High displacement along the placed Low normal with a symmetric range in meters.
+- [`bent_normal`](features/bent_normal.md) — Average unblocked hemisphere directions in world or Low tangent space.
+- [`opacity`](features/opacity.md) — Read source material opacity or measure the projected High silhouette.
+
+### Shared CPU and GPU outputs
 
 - [`ao`](features/ao.md) — Measure accessibility across all source meshes and texture sets with a configurable radius and ray count.
 - [`curvature`](features/curvature.md) — Estimate signed surface variation around each hit with a radius in meters.
