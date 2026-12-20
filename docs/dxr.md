@@ -1,6 +1,6 @@
 # DXR and multiple texture sets
 
-[Run the three-set example](usage.md#three-texture-sets-in-one-job) or read the [Direct3D 11 baseline](gpu.md). These measurements cover the Windows source build. The published v0.1.0-beta.1 binary is CPU-only.
+[Run the three-set example](usage.md#three-texture-sets-in-one-job) or read the [Direct3D 11 baseline](gpu.md). These measurements used Windows source builds. The v0.1.0-beta.2 Windows package includes DXR and Direct3D 11.
 
 ## Device selection
 

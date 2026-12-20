@@ -1,0 +1,33 @@
+# Full High to Low transfer
+
+Select one or more maps for all pairs in a single request. Start with a complete JSON example.
+
+Save this file beside the [example asset](../../examples/bake_input.json) for two separate images.
+
+```json
+{
+  "interface_version": 1,
+  "request_id": "pair-1",
+  "inputs": {"asset": "bake_input.json"},
+  "output_dir": "out/pair-1",
+  "params": {
+    "maps": ["normal_ts", "ao"],
+    "resolution_px": [512, 512],
+    "normal_y": "+Y",
+    "padding_px": 8,
+    "samples_per_axis": 2,
+    "front_m": 0.004,
+    "rear_m": 0.004,
+    "ao_distance_m": 0.02,
+    "ao_rays": 64
+  }
+}
+```
+
+Choose 1–4096 pixels per axis, 0–64 pixels of padding and 1–8 samples per axis. Use nonnegative front and rear ranges with at least one positive distance. AO requires 1–4096 rays and a distance above 0.00001 m. Curvature and thickness each require their own positive distance. All distances are capped at 10,000 m.
+
+Keep `normal_y` as `"+Y"` or `"-Y"` even for scalar and object-only jobs. Omit unused map settings. Each map appears once in `params.maps`. Omit `outputs` for one file per map or specify [channel packing](channel_packing.md). Use [plan](plan.md), [run](run.md) and [check](check.md).
+
+All pairs and [texture sets](texture_sets.md) are recomputed. BakeKeel requires explicit High and Low inputs. It has no self-bake operation, part filters, regions, reuse or `if_revision`.
+
+[All features](../usage.md)

@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     }
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "bakekeel {version}\n  describe --json\n  describe <op> --schema --json\n  <op> --request job.json|- --json\nOperations: plan, run, check"
+            "bakekeel {version}\n  describe --json\n  describe --features --json\n  describe --feature <name> --json\n  describe <op> --schema --json\n  <op> --request job.json|- --json\nOperations: plan, run, check\nFeature index: docs/usage.md"
         );
         return ExitCode::SUCCESS;
     }

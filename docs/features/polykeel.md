@@ -1,0 +1,14 @@
+# PolyKeel handoff
+
+Load a BakeHandoff v1 export and associate every pair with its set and verified UVs.
+
+Keep the exported files in place. List every pair and preserve the original IDs, local coordinates, pivot and TRS placement. The adapter verifies topology, geometry and supplied payload digests. Use the following form only for a verified `uv0` stream. For PolyKeel's sample door, follow the [named `bake_uv` walkthrough](../polykeel.md) instead.
+
+```json
+{"schema_version":1,"handoff":"bake_handoff.json","pairs":[
+  {"id":"door_pair","set":"wood","uv_channel":"uv0"},
+  {"id":"handle_pair","set":"metal","uv_channel":"uv0"}
+]}
+```
+
+[All features](../usage.md)

@@ -1,6 +1,6 @@
 [package]
 name = "bakekeel"
-version = "0.1.0"
+version = "0.1.0-beta.2"
 rust-version = "1.94.1"
 edition = "2024"
 license = "MIT"

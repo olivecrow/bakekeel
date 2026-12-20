@@ -3,6 +3,7 @@ mod agent;
 mod json_input;
 pub use agent::{cli, cli_error, job};
 mod bvh;
+mod catalog;
 #[cfg(bake_gpu)]
 mod gpu;
 mod image;

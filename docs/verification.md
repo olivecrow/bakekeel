@@ -1,10 +1,10 @@
 # Verification
 
-Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1.0` with `--version`. The packaged build identifies `v0.1.0-beta.1` in `describe --json`. Other platforms are unverified.
+Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1.0-beta.2` with `--version`. The packaged build identifies `v0.1.0-beta.2` in `describe --json`. Other platforms are unverified.
 
 | Keel v1 check | Observed result |
 | --- | --- |
-| Discovery | Passed. Version, operations and self-contained JSON Schema 2020-12 documents loaded from a clean directory. |
+| Discovery | Passed. The [feature index](usage.md) covers every advertised operation, map, format and feature. Tests compare each embedded guide with its package file and check build availability. All operation schemas load from a clean directory. |
 | Round trip | Passed. File and stdin jobs agreed in a Unicode path with spaces. The slab produced two identical PNGs with one and multiple CPU workers. |
 | Failure | Passed. Malformed JSON, duplicate keys, excessive requests, unknown fields, unsupported versions and missing files returned structured errors. |
 | Verdicts | Passed. Success, rejection, corrupt files and incomplete checks returned the expected exit, `ok` and `passed` values. |

@@ -1,0 +1,24 @@
+# Two normal maps in one pass
+
+Write tangent and object normals from shared projection hits with separate vector averaging.
+
+Check that `describe --json` lists `normal_os` under `maps`. Run the [two-normal example](../../examples/job-normals.json) from the package root.
+
+```powershell
+.\bakekeel.exe run --request examples/job-normals.json --json
+'{"interface_version":1,"request_id":"verify","inputs":{"result":"examples/out/both-normals/keel_result.json"},"params":{}}' | .\bakekeel.exe check --request - --json
+```
+
+Set `params.maps` and omit `outputs` for these filenames in each set.
+
+| `maps` | Default outputs |
+| --- | --- |
+| `["normal_ts"]` | `normal_ts.png` |
+| `["normal_os"]` | `normal_os.png` |
+| `["normal_ts", "normal_os"]` | Both PNGs from one projection per sample |
+
+The two maps share the same High shading normal at each hit. BakeKeel averages unit vectors separately in each space and normalizes the sums before encoding. Decode linear RGB with `normalize(2 * rgb - 1)`. On the sample slab, the tangent map points along +Z and the object map along +Y.
+
+See [tangent space](normal_ts.md) for handedness and [object space](normal_os.md) for the local frame. Use one or both with any scalar maps. If you specify `outputs`, include a source from each selected map. For example, pack object RGB and AO with `["normal_os.r","normal_os.g","normal_os.b","ao"]`. Only scalar channels can use `invert:true`.
+
+[All features](../usage.md)

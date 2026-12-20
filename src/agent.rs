@@ -219,6 +219,13 @@ pub fn cli_error(op: &str, code: &'static str, message: impl ToString) -> (u8, V
     response(op, Value::Null, Err(fail(status, code, message)))
 }
 
+fn describe_features(name: Option<&str>) -> (u8, Value) {
+    match catalog::describe(name) {
+        Ok(info) => (0, info),
+        Err(err) => response("", Value::Null, Err(err)),
+    }
+}
+
 pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
     let op = args.first().map(String::as_str).unwrap_or("");
     let strs: Vec<_> = args.iter().map(String::as_str).collect();
@@ -228,6 +235,10 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
             "release_tag":option_env!("KEEL_RELEASE_TAG"),"operations":OPS,"limits":{"request_bytes":MAX_JOB_BYTES},
             "features":["file_jobs","stdin","cpu","full_bake","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
             "maps":["normal_ts","normal_os","ao","curvature","thickness"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
+            info["documentation"] = json!({
+                "index":catalog::INDEX, "list":"describe --features --json",
+                "read":"describe --feature <name> --json"
+            });
             if cfg!(bake_gpu) {
                 info["features"].as_array_mut().unwrap().push(json!("gpu"));
                 info["platform"]["backends"] = json!(["cpu", "gpu"]);
@@ -242,6 +253,8 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
             }
             (0, info)
         }
+        ["describe", "--features", "--json"] => describe_features(None),
+        ["describe", "--feature", name, "--json"] => describe_features(Some(name)),
         ["describe", name, "--schema", "--json"] if OPS.contains(name) => {
             (0, schema::describe(name))
         }
@@ -263,7 +276,7 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
             } else {
                 invalid(
                     "INVALID_ARGUMENTS",
-                    "Expected <op> --request job.json|- --json or describe [<op> --schema] --json",
+                    "Expected <op> --request job.json|- --json or a describe command. See --help",
                 )
             };
             response(selected, Value::Null, Err(e))

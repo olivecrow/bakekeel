@@ -1,0 +1,32 @@
+# Rust jobs and device lifetime
+
+Call the library once or reuse one GPU device across independent full bakes.
+
+Call `bakekeel::job(op, bytes, base, cancel)` with an operation name, UTF-8 request bytes, a base directory and an `&AtomicBool`. It returns the exit code and JSON response. Use a fresh flag per call and set it to true to request cancellation. Rust callers constructing `Params` directly must supply `bit_depth` as `8` or `16` and `backend` as `Backend::Cpu` or `Backend::Gpu`.
+
+For consecutive jobs, create `let mut baker = bakekeel::Baker::default();` and call `baker.job(op, bytes, base, cancel)` for each request. A successful GPU run keeps at most one compatible device and its shader alive until `drop(baker)` or the end of the scope. Changing between DXR and D3D11 opens a new device. Every job reloads inputs, rebuilds geometry, recomputes all samples and releases its buffers. Use `bakekeel::job` for a single call that releases its device on return.
+
+### Run a batch on one GPU device
+
+Use a single `Baker` for all requests. This example takes local job files, resolves inputs relative to each job, prints one reply per job and stops on the first failed job. Set `params.backend` to `"gpu"` in each request and give each a new output directory.
+
+```rust
+use std::{env, fs, io, process::ExitCode, sync::atomic::AtomicBool};
+
+fn main() -> io::Result<ExitCode> {
+    let mut baker = bakekeel::Baker::default();
+    for path in env::args_os().skip(1) {
+        let path = fs::canonicalize(path)?;
+        let request = fs::read(&path)?;
+        let cancel = AtomicBool::new(false);
+        let (code, reply) = baker.job("run", &request, path.parent().unwrap(), &cancel);
+        println!("{reply}");
+        if code != 0 {
+            return Ok(ExitCode::from(code));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+```
+
+[All features](../usage.md)
