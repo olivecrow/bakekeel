@@ -43,6 +43,8 @@ pub struct Tree<'a> {
 #[derive(Clone, Copy)]
 pub struct Hit {
     pub attributes: crate::mesh::Attributes,
+    pub index: usize,
+    pub uv: glam::Vec2,
     pub distance: f32,
     pub point: Vec3,
     pub normal: Vec3,
@@ -57,6 +59,8 @@ impl Hit {
             point,
             normal,
             attributes: Default::default(),
+            index: 0,
+            uv: glam::Vec2::ZERO,
             mapped: normal,
             group: group as usize,
             distance: 0.,
@@ -71,6 +75,7 @@ pub enum Mode {
     Primary,
     Secondary,
     Exit(usize),
+    Inward,
 }
 
 // Conservative normal bounds for backface rejection. Summarize every
@@ -195,6 +200,13 @@ impl<'a> Tree<'a> {
     }
 
     #[inline]
+    pub fn vertex_color(&self, h: Hit) -> Vec3 {
+        self.mesh.vertex_color(h.index, h.uv)
+    }
+    pub fn inward_distance(&self, origin: Vec3, dir: Vec3, min: f32, max: f32) -> Option<f32> {
+        self.intersection(origin, dir, min, max, Mode::Inward)
+            .map(|x| x.3)
+    }
     pub fn distance(&self, origin: Vec3, dir: Vec3, min: f32, limit: f32) -> f32 {
         self.intersection(origin, dir, min, limit, Mode::Secondary)
             .map_or(limit, |x| x.3)
@@ -233,6 +245,7 @@ impl<'a> Tree<'a> {
                 if det == 0.
                     || match mode {
                         Mode::Secondary => det < 0.,
+                        Mode::Inward => det > 0.,
                         Mode::Exit(g) => g != t.group || det > 0.,
                         _ => false,
                     }
@@ -280,6 +293,8 @@ impl<'a> Tree<'a> {
                 };
                 Hit {
                     attributes: f.attributes,
+                    index: id,
+                    uv: glam::Vec2::new(u, v),
                     point: origin + dir * distance,
                     distance,
                     back,

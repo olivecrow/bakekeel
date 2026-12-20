@@ -1,0 +1,2 @@
+{"schema_version":1,"unit":"m","up":"+Y","forward":"+Z","handedness":"RH",
+ "pairs":[{"id":"tile","set":"tile","low":"colors.obj","uv_channel":"uv0"}]}

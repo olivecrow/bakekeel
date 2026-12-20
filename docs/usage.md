@@ -23,6 +23,7 @@ The first command lists build capabilities. The second returns every feature ID,
 
 ## Minimal request
 
+- [`mixed`](features/mixed.md) — Combine High transfers and direct Low samples in one placed scene.
 - [`self_bake`](features/self_bake.md) — Bake a UV-mapped LOD0 directly, with no High mesh, cage or projection rays.
 - [`full_bake`](features/full_bake.md) — Select one or more maps for all pairs in a single request. Start with a complete JSON example.
 - [`file_jobs`](features/file_jobs.md) — Send a UTF-8 job file with paths resolved from its directory.
@@ -81,6 +82,13 @@ The [CPU example](../examples/job-maps.json) combines all ten [Painter mesh map 
 - [`curvature`](features/curvature.md) — Estimate signed surface variation around each hit with a radius in meters.
 - [`thickness`](features/thickness.md) — Measure the distance to an exit on the same closed source component and normalize it to a chosen range.
 - [`channel_packing`](features/channel_packing.md) — Write grayscale, RGB or RGBA PNGs with selected components, scalar inversion and constants.
+
+### CPU sampling and ID options
+
+- [`id_sources`](features/id_sources.md) — Select material labels, stable pair or OBJ labels, or interpolated vertex RGB.
+- [`visibility`](features/visibility.md) — Choose which parts cast ambient shadows and shape the rays shared by AO and bent normals.
+- [`curvature_sampling`](features/curvature_sampling.md) — Increase angular resolution around each hit with a deterministic ring of probes.
+- [`inward_thickness`](features/inward_thickness.md) — Evaluate inward visibility on open or closed sources and count unsupported samples.
 
 ## Results and recovery
 

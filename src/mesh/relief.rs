@@ -1,7 +1,7 @@
 //! Metric filtering on the placed source surface. UVs, texture size and
 //! projection distance do not participate in scale selection.
 use super::{Groups, IndexedMesh, Scene};
-use crate::{AtomicBool, BakeMode, Params, ReliefBand, Result, cancelled, fail};
+use crate::{AtomicBool, Params, ReliefBand, Result, cancelled, fail};
 use glam::{DVec3 as V, Vec3};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ pub(crate) fn prepare(
                 report.cpu_pairs += 1;
                 Surface::new(source, cancel)?.apply(&params.relief_bands, cancel)?
             };
-            if params.mode == BakeMode::Lod0 {
+            if part[0].1.direct {
                 // The direct sample uses the receiver's own barycentrics.
                 debug_assert_eq!(part.len(), adjusted.len());
                 for ((_, face), normals) in part.iter_mut().zip(adjusted) {
@@ -511,6 +511,7 @@ mod tests {
     #[test]
     fn block_boundaries_keep_shared_edges_and_deterministic_sums() {
         let mut mesh = IndexedMesh {
+            colors: vec![],
             faces: vec![],
             vertices: vec![],
             uvs: vec![],

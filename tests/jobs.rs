@@ -110,6 +110,15 @@ fn discovery_and_recovery() {
         "opacity"
     ]);
     assert_eq!(r["maps"], maps);
+    assert_eq!(
+        r["map_options"]["source_attributes"],
+        json!(["id", "opacity"])
+    );
+    assert_eq!(
+        r["map_options"]["id_source"],
+        json!(["material", "pair", "mesh", "group", "vertex_color"])
+    );
+    assert_eq!(r["modes"], json!(["high_to_low", "lod0", "mixed"]));
     assert_eq!(r["release_tag"], json!(option_env!("KEEL_RELEASE_TAG")));
     for op in ["plan", "run", "check"] {
         let r = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
@@ -1352,6 +1361,9 @@ fn lod0_closed_shells_cross_uv_seams_and_sets() {
 fn lod0_gpu_matches_cpu() {
     lod0_plate_jobs(true)
 }
+
+#[path = "jobs/quality.rs"]
+mod quality;
 
 #[path = "jobs/maps.rs"]
 mod maps;

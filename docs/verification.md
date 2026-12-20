@@ -14,15 +14,19 @@ Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1
 
 The [slab](../examples/job.json) covers 147,456 texels and 589,824 spatial samples. The CLI tests also cover single maps, packed channels, inversion, constants, mirrored seams, signed curvature, thickness, two sets and scene occlusion.
 
+## Sampling and source selection
+
+Run `cargo test --locked --release --test jobs quality::`. The CLI cases in `tests/jobs/quality.rs` read PNGs and check both source modes, visibility across sets, back-facing inward exits, empty samples, signed curvature after rotation, discrete and continuous IDs, rejected settings, coverage locations and record tampering. Run [mixed](features/mixed.md) and [vertex color](features/id_sources.md) in separate fresh destinations.
+
 ## Development mesh maps
 
-Run `cargo test --locked --release --test jobs maps::` from a source checkout. The [CLI tests](../tests/jobs/maps.rs) decode PNG bytes from neutral inputs. They check the full 16-bit transfer, packed LOD0 maps, placement and inverse-transpose normals, signed height clipping, unblended IDs, transparent edges, shared Low bounds and occlusion across sets. Rejections cover missing attributes, unsupported GPU selections, absent visible directions, mixed-map projection misses and modified records. Run the hardware tests separately on a suitable Windows adapter.
+Run `cargo test --locked --release --test jobs maps::` from a source checkout. The CLI tests in `tests/jobs/maps.rs` decode PNG bytes from neutral inputs. They check the full 16-bit transfer, packed LOD0 maps, placement and inverse-transpose normals, signed height clipping, unblended IDs, transparent edges, shared Low bounds and occlusion across sets. Rejections cover missing attributes, unsupported GPU selections, absent visible directions, mixed-map projection misses and modified records. Run the hardware tests separately on a suitable Windows adapter.
 
 ## Development features
 
 Use `describe --json` to check for `self_bake` and `relief_bands`. Beta 2 predates both features.
 
-- [LOD0](features/self_bake.md) accepts a UV-mapped Low on its own. A six-chart 10 mm closed plate tests exit rays across seams, occlusion across two sets and both bit depths. An open sheet must fail thickness validation.
+- [LOD0](features/self_bake.md) accepts a UV-mapped Low on its own. A six-chart 10 mm closed plate tests exit rays across seams, occlusion across two sets and both bit depths. An open sheet must fail [metric thickness](features/thickness.md) validation. [Inward sampling](features/inward_thickness.md) can evaluate it and report missing evidence.
 - The [ribbed panel](features/relief_bands.md) has a 12.5 mm period and 1 mm peak-to-trough height. The center responds to a 0.9–1.1 mm selection across five width ranges and stays unchanged for 0.5–0.9 mm. Tests cover rotation, scale, resolution, split UVs, tangent Y, a broad curve under finer relief and independent normal outputs.
 - On the closed ribbed fixture, compare all three original scalar PNGs byte for byte with the adjusted job on the same backend. Check both modes, both sets and agreement of both normal directions with the CPU reference.
 

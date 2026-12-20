@@ -304,6 +304,7 @@ mod tests {
     fn graph_matches_cpu_with_obtuse_cells_and_a_large_fan() {
         use crate::mesh::Triangle;
         let mut mesh = IndexedMesh {
+            colors: vec![],
             faces: vec![],
             vertices: vec![Vec3::ZERO],
             uvs: vec![],

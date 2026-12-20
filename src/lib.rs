@@ -10,6 +10,8 @@ mod image;
 mod mesh;
 mod model;
 mod provider;
+mod quality;
+pub use quality::*;
 mod render;
 mod schema;
 mod world;
@@ -141,6 +143,10 @@ struct Manifest {
     asset: PathBuf,
     input_sha256: BTreeMap<PathBuf, String>,
     pair_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pair_modes: BTreeMap<String, PairMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    id_palette: mesh::Palette,
     sets: BTreeMap<String, Vec<String>>,
     params: Params,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,8 +163,21 @@ struct Manifest {
     outputs: Vec<FileRecord>,
     timings_ms: BTreeMap<String, f64>,
 }
+fn mode_counts(modes: &BTreeMap<String, PairMode>) -> Value {
+    if modes.is_empty() {
+        return Value::Null;
+    }
+    let lod0 = modes.values().filter(|m| **m == PairMode::Lod0).count();
+    json!({"lod0":lod0,"high_to_low":modes.len()-lod0})
+}
+fn report_modes(result: &mut Value, modes: &BTreeMap<String, PairMode>) {
+    if !modes.is_empty() {
+        result["mode_counts"] = mode_counts(modes);
+    }
+}
 impl Manifest {
     fn execution_report(&self, result: &mut Value) {
+        report_modes(result, &self.pair_modes);
         if let Some(bounds) = self.position_bounds_m {
             result["position_bounds_m"] = json!(bounds);
         }
@@ -307,6 +326,23 @@ fn verify_inputs(inputs: &BTreeMap<PathBuf, String>, cancel: &AtomicBool) -> Res
 }
 const BAKE_MANIFEST: &str = "bake_result.json";
 const KEEL_MANIFEST: &str = "keel_result.json";
+fn sampling_diagnostics(result: &Value) -> Value {
+    let empty = result["coverage_totals"]["inward_empty_samples"]
+        .as_u64()
+        .unwrap_or_else(|| {
+            result["coverage"]
+                .as_object()
+                .into_iter()
+                .flat_map(|sets| sets.values())
+                .filter_map(|c| c["inward_empty_samples"].as_u64())
+                .fold(0, u64::saturating_add)
+        });
+    if empty > 0 {
+        json!([{"severity":"warning","code":"INWARD_EMPTY","message":format!("{empty} covered samples had no inward hit. Zero is not a measured thickness. See first_inward_empty in each set.")}])
+    } else {
+        json!([])
+    }
+}
 fn complete_record(m: &Manifest, bytes: &[u8], result: &Value) -> Value {
     let mut artifacts = Vec::with_capacity(m.outputs.len() + 1);
     for f in &m.outputs {
@@ -316,7 +352,7 @@ fn complete_record(m: &Manifest, bytes: &[u8], result: &Value) -> Value {
         json!({"kind":"bake_result","path":BAKE_MANIFEST,"bytes":bytes.len(),"sha256":sha(bytes)}),
     );
     json!({"interface_version":1,"tool":"bakekeel","version":m.version,"operation":"run",
-        "request_id":m.request_id,"complete":true,"passed":true,"diagnostics":[],"artifacts":artifacts,"result":result})
+        "request_id":m.request_id,"complete":true,"passed":true,"diagnostics":sampling_diagnostics(result),"artifacts":artifacts,"result":result})
 }
 fn write_record(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
@@ -346,6 +382,9 @@ fn coverage_reply(mut result: Value, all: &BTreeMap<String, Coverage>) -> Value 
         sum.wrong_hits += c.wrong_hits;
         sum.backfaces += c.backfaces;
         sum.missing_exits += c.missing_exits;
+        sum.inward_misses += c.inward_misses;
+        sum.inward_empty_samples += c.inward_empty_samples;
+        sum.inward_rays += c.inward_rays;
     }
     // If projection stopped on a later set, keep that set in the sample.
     let failed = all.iter().find(|(_, c)| !c.passed());
@@ -422,6 +461,8 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             || serde_json::from_value::<Option<[[f32; 3]; 2]>>(report["position_bounds_m"].clone())
                 .map_err(|_| bad())?
                 != m.position_bounds_m
+            || report["mode_counts"] != mode_counts(&m.pair_modes)
+            || !m.params.matches_quality(&report["quality"])
             || report["bent_space"] != json!(m.params.effective_bent_space())
             || report["opacity_source"] != json!(m.params.effective_opacity())
             || serde_json::from_value::<Option<f32>>(report["height_range_m"].clone())
@@ -468,6 +509,8 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
     }
     if m.pair_ids != scene.ids
         || m.position_bounds_m != scene.position_bounds(&m.params)
+        || m.pair_modes != scene.pair_modes
+        || m.id_palette != scene.palette
         || m.sets != set_ids(&scene)
         || m.coverage.len() != m.sets.len()
         || m.outputs.len() != m.sets.len() * layouts.len()
@@ -486,6 +529,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             || c.covered_pixels.checked_add(c.uncovered_pixels) != Some(w as u64 * h as u64)
             || c.covered_samples < c.covered_pixels
             || c.covered_samples > c.covered_pixels * (m.params.samples_per_axis as u64).pow(2)
+            || !c.valid_inward(m.params.thickness_rays.unwrap_or(0), w, h)
         {
             return Err(bad());
         }
@@ -549,6 +593,8 @@ fn publish(
             .ok_or_else(|| invalid("OUTPUT_DIR", "Invalid root"))?,
         input_sha256: relative(&scene.inputs, &root)?,
         pair_ids: scene.ids.clone(),
+        pair_modes: scene.pair_modes.clone(),
+        id_palette: scene.palette.clone(),
         sets: set_ids(scene),
         params: params.clone(),
         position_bounds_m: scene.position_bounds(params),
@@ -591,6 +637,7 @@ fn publish(
     }
     // Skip acceleration structures for direct LOD0 attributes.
     if params.mode == BakeMode::Lod0
+        && params.id_source != Some(IdSource::VertexColor)
         && params.maps.iter().all(|m| {
             matches!(
                 m,
@@ -653,12 +700,25 @@ fn publish(
             m.position_bounds_m,
             params,
             cancel,
-        )?;
+        )
+        .map_err(|mut e| {
+            if e.exit == 3 {
+                e.message = format!("Set {set}: {}", e.message);
+            }
+            e
+        })?;
         drop(faces);
         m.timings_ms.insert(format!("{set}/render"), ms(t));
         m.coverage.insert(set.clone(), image.coverage.clone());
         if !image.coverage.passed() {
-            let mut e = reject("COVERAGE", format!("Incomplete projection in {set}"));
+            let detail = match &image.coverage.first_failure {
+                Some(f) => format!(
+                    "{} in {set}, pair {}, pixel ({},{})",
+                    f.reason, m.pair_ids[f.pair_index], f.x, f.y
+                ),
+                None => format!("Incomplete projection in {set}"),
+            };
+            let mut e = reject("COVERAGE", detail);
             e.data = Some(coverage_reply(json!({}), &m.coverage));
             return Err(e);
         }
@@ -757,11 +817,16 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         )?;
     }
     let mut scene = mesh::load(&asset, &params, cancel)?;
-    let high_triangles = if params.mode == BakeMode::Lod0 {
-        0
-    } else {
-        scene.sources.iter().map(|m| m.faces.len()).sum::<usize>()
-    };
+    let high_triangles = scene
+        .sources
+        .iter()
+        .zip(&scene.ids)
+        .filter(|(_, id)| {
+            params.mode == BakeMode::HighToLow
+                || scene.pair_modes.get(*id) == Some(&PairMode::HighToLow)
+        })
+        .map(|(m, _)| m.faces.len())
+        .sum::<usize>();
     cancelled(cancel)?;
     if writing {
         return publish(
@@ -781,6 +846,7 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         if let Some(bounds) = scene.position_bounds(&params) {
             result["position_bounds_m"] = json!(bounds);
         }
+        report_modes(&mut result, &scene.pair_modes);
         params.report_settings(&mut result);
         return Ok((result, vec![]));
     }
@@ -804,6 +870,7 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
     if let Some(bounds) = scene.position_bounds(&params) {
         data["position_bounds_m"] = json!(bounds);
     }
+    report_modes(&mut data, &scene.pair_modes);
     params.report_settings(&mut data);
     if scene.inputs.len() > 16 {
         data["inputs_total"] = json!(scene.inputs.len());

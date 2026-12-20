@@ -61,7 +61,7 @@ fn self_contained_discovery_and_errors() {
     let d = dir.path();
     let desc = call(d, &["describe", "--json"], b"", 0);
     assert_eq!(desc["limits"]["request_bytes"], 8388608);
-    assert_eq!(desc["modes"], json!(["high_to_low", "lod0"]));
+    assert_eq!(desc["modes"], json!(["high_to_low", "lod0", "mixed"]));
     for name in ["file_jobs", "stdin", "self_bake", "relief_bands"] {
         assert!(desc["features"].as_array().unwrap().contains(&json!(name)))
     }

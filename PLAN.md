@@ -1,6 +1,6 @@
 # BakeKeel design
 
-**Current milestone** — Full High → Low and [LOD0 self-baking](docs/features/self_bake.md) of every pair and set. Tune [normal strength by width and height](docs/features/relief_bands.md) in meters. Use the [automatic relief solver](docs/features/auto_relief.md) on supported GPU builds. Check each capability in development discovery. Select any supported [mesh maps](docs/usage.md#maps). The CPU adds world normals, ID, position, height, bent normals and opacity to the five GPU maps. Pack linear 8- or 16-bit PNGs. CPU is the default. Windows GPU jobs for `normal_ts`, `normal_os`, `ao`, `curvature` and `thickness` prefer Direct3D 12 with inline DXR queries for AO and automatically use Direct3D 11 when unavailable. Jobs without AO use Direct3D 11. See [DXR verification](docs/dxr.md). A Rust batch can keep its device open while rebuilding the entire scene on each call. See [CPU vs GPU](docs/gpu.md) and [CPU optimizations](docs/performance.md). The CPU and a reused GPU met the [full bake speed goal](docs/comparison.md) against both tools from 512² through 4096². Accuracy gains fell short of the joint threshold.
+**Current milestone** — Full High → Low and [LOD0 self-baking](docs/features/self_bake.md) of every pair and set. Tune [normal strength by width and height](docs/features/relief_bands.md) in meters. Use the [automatic relief solver](docs/features/auto_relief.md) on supported GPU builds. Check each capability in development discovery. Select any supported [mesh maps](docs/usage.md#maps). The CPU adds world normals, ID, position, height, bent normals and opacity to the five GPU maps. See [mixed inputs and sampling](README.md#development-sampling) for CPU options. Pack linear 8- or 16-bit PNGs. CPU is the default. Windows GPU jobs for `normal_ts`, `normal_os`, `ao`, `curvature` and `thickness` prefer Direct3D 12 with inline DXR queries for AO and automatically use Direct3D 11 when unavailable. Jobs without AO use Direct3D 11. See [DXR verification](docs/dxr.md). A Rust batch can keep its device open while rebuilding the entire scene on each call. See [CPU vs GPU](docs/gpu.md) and [CPU optimizations](docs/performance.md). The CPU and a reused GPU met the [full bake speed goal](docs/comparison.md) against both tools from 512² through 4096². Accuracy gains fell short of the joint threshold.
 
 Use `development` for implementation and tests. Publish releases only from `main`.
 
@@ -44,10 +44,10 @@ Use a deterministic CPU reference. Rasterize final Low triangles into tiles, rec
 | Tangent normal | MikkTSpace-compatible Low basis, +Y convention and one output conversion. Check slopes, mirrored UVs, hard edges and seams. |
 | Object normal | Reuse the High hit in the original pair-local XYZ frame. Check transformed pairs, mirrored UVs, and agreement with independent bakes. |
 | Ambient occlusion | White for open surfaces. Compare self-only with nearby occluders within a stated distance in meters. Use shared sample directions. |
-| Thickness | Distance inward to the same closed thickness group. Report open shells and missing backs. Keep hemisphere occlusion separate from metric thickness. |
+| Thickness | Distance inward to the same closed thickness group. Report open shells and missing backs. Use the separate inward hemisphere setting for a unitless signal, with explicit miss counts. |
 | Curvature | Signed variation of normals over a physical radius. Neutral on a plane, darker in cavities and brighter on convex edges. |
 | World normal and position | Preserve placed source normals and a common Low bounding box across sets. |
-| ID and opacity | Read the bound source slot. Allow explicit hit masks for projected opacity. |
+| ID and opacity | Read bound source data, discrete labels or supplied vertex RGB. Allow explicit hit masks for projected opacity. |
 | Height | Measure signed displacement along the Low normal in meters. |
 | Bent normal | Sum visible hemisphere directions. Reject undefined directions. |
 

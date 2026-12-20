@@ -120,6 +120,7 @@ fn response(op: &str, id: Value, r: Result<(Value, Vec<Value>)>) -> (u8, Value) 
     let mut obj = json!({"interface_version":1,"tool":"bakekeel","version":VERSION,"operation":OPS.contains(&op).then_some(op),"request_id":id,"ok":true,"passed":true,"result":{},"diagnostics":[],"artifacts":[]});
     let exit = match r {
         Ok((data, artifacts)) => {
+            obj["diagnostics"] = sampling_diagnostics(&data);
             obj["result"] = data;
             obj["artifacts"] = Value::Array(artifacts);
             0
@@ -243,13 +244,27 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
         ["describe", "--json"] => {
             let mut info = json!({"tool":"bakekeel","interface_version":1,"version":VERSION,
             "release_tag":option_env!("KEEL_RELEASE_TAG"),"operations":OPS,"limits":{"request_bytes":MAX_JOB_BYTES},
-            "features":["file_jobs","stdin","cpu","full_bake","self_bake","relief_bands","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
-            "modes":["high_to_low","lod0"],"maps":schemars::schema_for!(Map).as_value()["enum"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
+            "features":["mixed","visibility","inward_thickness","curvature_sampling","id_sources","file_jobs","stdin","cpu","full_bake","self_bake","relief_bands","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
+            "modes":["high_to_low","lod0","mixed"],"maps":schemars::schema_for!(Map).as_value()["enum"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
             info["platform"]["cpu_maps"] = info["maps"].clone();
+            info["platform"]["cpu_only_options"] = json!([
+                "mixed",
+                "visibility",
+                "inward_thickness",
+                "curvature_sampling",
+                "id_sources"
+            ]);
             info["map_options"] = json!({
                 "high_to_low_only":["height"],
                 "projection_opacity_requires_high":true,
                 "source_attributes":["id","opacity"],
+                "source_attributes_for":["material id","material opacity"],
+                "id_source":["material","pair","mesh","group","vertex_color"],
+                "thickness_mode":["metric","hemisphere"],
+                "ao_scope":["scene","pair"],
+                "distribution":["cosine","uniform"],
+                "ao_attenuation":["linear","quadratic","none"],
+                "curvature_rays":[4,256],
                 "opacity_source":["material","projection"],
                 "bent_space":["world","tangent"],
                 "position":"low_world_scene_bbox"

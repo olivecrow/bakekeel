@@ -17,6 +17,8 @@ The development CPU CLI covers the ten [Painter mesh map categories](https://exp
 | [All maps](examples/job-maps.json) | 11 separate 16-bit PNGs | Closed High, Low and [source attributes](examples/maps.json) |
 | [LOD0](examples/job-maps-lod0.json) | 5 packed 8-bit PNGs | Open Low and [source attributes](examples/maps-lod0.json) |
 | [Silhouette](examples/job-mask.json) | 1 grayscale PNG | A High triangle over the Low slab |
+| [Mixed pairs](examples/job-mixed.json) | 6 × 2 sets, 16-bit | A projected plate and a direct canopy |
+| [Vertex RGB](examples/job-colors.json) | 1 RGB PNG, 16-bit | Low with colors and no material assignment |
 
 From the development checkout with a fresh output directory, run
 
@@ -27,7 +29,11 @@ cargo build --locked --release
 .\target\release\bakekeel.exe check --request examples/verify-maps.json --json
 ```
 
-Replace `maps` in both filenames with `maps-lod0` or `mask` to try the other examples. Check [map prerequisites and limits](docs/usage.md#maps). BakeKeel uses its own algorithms, including metric [thickness](docs/features/thickness.md). The GPU paths retain their original five maps.
+Replace `maps` in both filenames with `maps-lod0`, `mask`, `mixed` or `colors` to try the other examples. Check [map prerequisites and limits](docs/usage.md#maps). BakeKeel uses its own algorithms, including metric [thickness](docs/features/thickness.md). The GPU paths retain their original five maps.
+
+### Development sampling
+
+Check `describe --json` for these CPU capabilities. [Mixed pairs](docs/features/mixed.md) share [visibility](docs/features/visibility.md) across sets. Select [curvature probe count](docs/features/curvature_sampling.md) for angular detail. Metric thickness remains the default and rejects open shells. The [inward hemisphere signal](docs/features/inward_thickness.md) supports open sources and warns about empty samples. The mixed example deliberately has an open canopy. Inspect `INWARD_EMPTY` even when `passed` is true. [ID sources](docs/features/id_sources.md) include categorical labels and continuous vertex RGB. These are mesh measurements for subsequent authoring. Painter has additional source formats and filters. No pixel equivalence is implied.
 
 ## Get the Windows CLI from a terminal
 

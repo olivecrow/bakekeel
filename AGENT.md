@@ -1,18 +1,15 @@
 # BakeKeel
 
-Run `.\bakekeel.exe describe --json`. See the [feature index](docs/usage.md).
+Bake linear mesh maps from prepared OBJ files. Check capabilities in the [feature index](docs/usage.md) and on the selected build.
 
 ```powershell
+.\bakekeel.exe describe --json
 .\bakekeel.exe describe --features --json
-.\bakekeel.exe describe --feature relief_bands --json
+.\bakekeel.exe describe --feature mixed --json
 .\bakekeel.exe describe run --schema --json
 ```
 
-Use prepared OBJ or an optional handoff. BakeKeel stops at linear mesh maps and verification. For Low alone require `self_bake` and set `params.mode` to `lod0`. Match MikkTSpace, mirrored signs and `normal_y`. Use `relief_bands` only to adjust measured geometric detail in shading normals.
-
-Check `maps` and `platform.cpu_maps` before using the [eleven-output development example](examples/job-maps.json). [GPU](docs/features/gpu.md) jobs support only `platform.gpu_maps`. [World normals](docs/features/normal_ws.md) retain placement. `normal_os` retains pair-local axes. [Height](docs/features/height.md) requires High. [ID](docs/features/id.md) and [material opacity](docs/features/opacity.md) require source slot data. Use separate projection opacity jobs for cutouts. Record sets, UVs, ranges and coverage.
-
-Use a fresh destination.
+Use a fresh destination. Verify inputs, UVs, normal convention, set coverage and diagnostics.
 
 ```powershell
 .\bakekeel.exe plan --request examples/job.json --json
@@ -21,3 +18,5 @@ Use a fresh destination.
 ```
 
 Require exit 0 and `passed:true`. Exit 3 means rejected, 2 invalid, 1 incomplete.
+
+Check `platform.cpu_maps`, `platform.gpu_maps` and `platform.cpu_only_options`. See [eleven outputs](examples/job-maps.json), [LOD0](docs/features/self_bake.md) and [mixed sources](docs/features/mixed.md). Investigate `INWARD_EMPTY` before using hemisphere thickness.

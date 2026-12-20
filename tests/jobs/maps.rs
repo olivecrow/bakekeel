@@ -333,10 +333,19 @@ fn independent_examples_and_both_manifests() {
         "maps.json",
         "maps-lod0.json",
         "mask.json",
+        "mixed.json",
+        "colors.obj",
+        "colors.json",
     ] {
         fs::copy(src.join(file), d.path().join(file)).unwrap();
     }
-    for (name, count) in [("maps", 11), ("maps-lod0", 5), ("mask", 1)] {
+    for (name, count) in [
+        ("maps", 11),
+        ("maps-lod0", 5),
+        ("mask", 1),
+        ("mixed", 12),
+        ("colors", 1),
+    ] {
         let load = |prefix: &str| -> Value {
             serde_json::from_slice(&fs::read(src.join(format!("{prefix}-{name}.json"))).unwrap())
                 .unwrap()
@@ -356,6 +365,15 @@ fn independent_examples_and_both_manifests() {
             cli(&d, "check", &native, 0)["result"]["files_checked"],
             count
         );
+        if name == "colors" {
+            let bytes = read(&d, "out/colors/tile/id.png");
+            let i = (40 * 64 + 40) * 6;
+            // Linear barycentric RGB at UV (65/96, 31/96), including both sample axes.
+            for (word, n) in bytes[i..i + 6].chunks_exact(2).zip([31u32, 34, 31]) {
+                let value = u16::from_be_bytes(word.try_into().unwrap());
+                assert!(value.abs_diff(((n * 65535 + 48) / 96) as u16) <= 1);
+            }
+        }
         if name == "maps-lod0" {
             let labels = read(&d, "out/maps-lod0/metal/labels.png");
             let i = (64 * 128 + 64) * 4;

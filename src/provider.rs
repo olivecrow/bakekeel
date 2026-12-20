@@ -13,6 +13,7 @@ pub struct HandoffInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
+    pub mode: Option<PairMode>,
     pub id: String,
     pub set: String,
     pub uv_channel: String,
@@ -124,7 +125,7 @@ pub fn parse(
         };
         let (low, low_sha) = file("low_poly")?;
         // For a self-bake, even a paired handoff needs only its Low payloads.
-        let project = mode == BakeMode::HighToLow;
+        let project = mode.resolve(s.mode)? == PairMode::HighToLow;
         let (high, high_sha) = project.then(|| file("high_poly")).transpose()?.unzip();
         let (cage, cage_sha) = if project && r.get("cage").is_some() {
             if r["cage"]["source"] != "low_poly"
@@ -170,6 +171,7 @@ pub fn parse(
             }
         }
         pairs.push(Pair {
+            mode: s.mode,
             id: s.id,
             set: s.set,
             uv_channel: s.uv_channel,
@@ -201,7 +203,8 @@ fn identities(bytes: &[u8]) -> Result<(String, String)> {
         let mut fields = s.split('#').next().unwrap().split_whitespace();
         match fields.next() {
             Some("v") => {
-                for c in fields {
+                // RGB extensions are attributes. Geometry identity covers XYZ only.
+                for c in fields.take(3) {
                     let x = c.parse::<f64>().map_err(|_| bad())?;
                     if !x.is_finite() {
                         return Err(bad());
@@ -296,6 +299,38 @@ fn verified_handoff() {
     let check = json!({"interface_version":1,"request_id":"bound","inputs":{"result":"out/bound/keel_result.json"},"params":{}});
     let r = job("check", &serde_json::to_vec(&check).unwrap(), &root, &flag);
     assert_eq!(r.1["result"]["files_checked"], 4, "{}", r.1);
+    // In a mixed handoff, match by pair ID and validate just the selected payloads.
+    let mut mixed = h.clone();
+    let mut second = h["pairs"][0].clone();
+    second["pair_id"] = json!("direct");
+    second["high_poly"]["path"] = json!("deliberately-absent.obj");
+    second["extensions"]["transform"]["translation"] = json!([0, 0.01, 0]);
+    mixed["pairs"].as_array_mut().unwrap().push(second);
+    let mut selection = bound.clone();
+    selection["pairs"][0]["mode"] = json!("high_to_low");
+    let mut direct = selection["pairs"][0].clone();
+    direct["id"] = json!("direct");
+    direct["mode"] = json!("lod0");
+    direct["set"] = json!("sheet");
+    selection["pairs"].as_array_mut().unwrap().insert(0, direct);
+    fs::write(root.join("provider.json"), mixed.to_string()).unwrap();
+    fs::write(root.join("bake_input.json"), selection.to_string()).unwrap();
+    transfer["params"]["mode"] = json!("mixed");
+    transfer["params"]["resolution_px"] = json!([64, 64]);
+    transfer["params"]["padding_px"] = json!(3);
+    transfer["output_dir"] = json!("out/mixed");
+    let r = job("run", &serde_json::to_vec(&transfer).unwrap(), &root, &flag);
+    assert_eq!(r.0, 0, "{}", r.1);
+    assert_eq!(
+        r.1["result"]["mode_counts"],
+        json!({"lod0":1,"high_to_low":1})
+    );
+    let mut audit = check.clone();
+    audit["inputs"]["result"] = json!("out/mixed/keel_result.json");
+    let r = job("check", &serde_json::to_vec(&audit).unwrap(), &root, &flag);
+    assert_eq!(r.1["result"]["files_checked"], 8, "{}", r.1);
+    fs::write(root.join("bake_input.json"), bound.to_string()).unwrap();
+    fs::write(root.join("provider.json"), h.to_string()).unwrap();
     // A self-bake must not open or validate the optional High or cage payload.
     fs::remove_file(root.join("high.obj")).unwrap();
     let mut low_job: Value = serde_json::from_slice(q).unwrap();

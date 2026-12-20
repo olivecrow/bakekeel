@@ -2,9 +2,9 @@
 
 Bind Low and optional High geometry, materials, orientation and optional source digests.
 
-Follow [bake_input.json](../../examples/bake_input.json). Each pair has an ID, set, Low, materials and UV name. Include High for [projection](full_bake.md) and omit it for [LOD0](self_bake.md). Supply relative triangulated OBJ paths below the manifest, meters, right-handed axes, +Y up and +Z forward. Explicit corner normals must be unit length. Missing normals use geometric face normals. Use one material or assign every face with `usemtl`. Optional `high_sha256`, `low_sha256` and `cage_sha256` are lowercase file digests.
+Follow [bake_input.json](../../examples/bake_input.json). Each pair has an ID, set, Low and UV name. Include High for [projection](full_bake.md) and omit it for [LOD0](self_bake.md). Supply relative triangulated OBJ paths below the manifest, meters, right-handed axes, +Y up and +Z forward. Explicit corner normals must be unit length. Missing normals use geometric face normals. For unassigned faces with no material attribute maps omit `materials`. Otherwise declare matching material names and use one slot or assign every face with `usemtl`. See [OBJ labels and vertex RGB](id_sources.md) and the [material-free example](../../examples/colors.json). Optional `high_sha256`, `low_sha256` and `cage_sha256` are lowercase file digests.
 
-For [ID](id.md) or [opacity](opacity.md) supply a `source_attributes` table on each pair, keyed by the exact declared source material name. Example for the slab in [maps.json](../../examples/maps.json)
+For [material ID](id.md) or [material opacity](opacity.md) supply a `source_attributes` table on each pair, keyed by the exact declared source material name. Example for the slab in [maps.json](../../examples/maps.json)
 
 ```json
 {"source_attributes":{"steel":{"id":[24,96,208],"opacity":0.25}}}

@@ -10,7 +10,7 @@ Set `params.mode` to `"lod0"` and omit `front_m` and `rear_m`. Provide one `low`
 '{"interface_version":1,"request_id":"verify","inputs":{"result":"examples/out/lod0/keel_result.json"},"params":{}}' | .\bakekeel.exe check --request - --json
 ```
 
-Each UV sample takes the exact Low position and interpolated shading normal. With unmodified normals the tangent map is neutral (+Z), even on a curved mesh. The object map stores the original local direction. AO sees all loaded parts, including other texture sets. Curvature samples the part itself. Thickness needs a closed, outward-facing component and may cross UV seams. Omit thickness on open surfaces.
+Each UV sample takes the exact Low position and interpolated shading normal. With unmodified normals the tangent map is neutral (+Z), even on a curved mesh. The object map stores the original local direction. [AO scope](visibility.md) defaults to all loaded parts, including other texture sets. Curvature samples the part itself. Metric thickness needs a closed, outward-facing component and may cross UV seams. On open sources choose the separate [inward signal](inward_thickness.md) or omit thickness. Use [mixed pairs](mixed.md) to include projected neighbors.
 
 Every set is evaluated. The default [High to Low mode](full_bake.md) still requires High and projection distances.
 

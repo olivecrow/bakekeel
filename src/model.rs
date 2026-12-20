@@ -89,6 +89,7 @@ pub enum BakeMode {
     #[default]
     HighToLow,
     Lod0,
+    Mixed,
 }
 
 impl Map {
@@ -182,7 +183,7 @@ impl ReliefBand {
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
-    /// high_to_low projects a High mesh. lod0 uses the UV-mapped Low directly.
+    /// high_to_low projects a High mesh. lod0 uses the UV-mapped Low directly. mixed requires both pair modes.
     #[serde(default)]
     pub mode: BakeMode,
     /// Defaults to CPU. GPU jobs prefer DXR for AO and use D3D11 otherwise.
@@ -191,6 +192,48 @@ pub struct Params {
     /// CPU supports every map. GPU supports normal_ts, normal_os, ao, curvature and thickness.
     #[schemars(length(min = 1, max = 11))]
     pub maps: Vec<Map>,
+    /// Occluders for both AO and bent normals. Default scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ao_scope: Option<AoScope>,
+    /// Minimum visibility distance in meters, above zero and below ao_distance_m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 10000))]
+    pub ao_min_m: Option<f32>,
+    /// Full cone angle in degrees. Default 180.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 180))]
+    pub ao_spread_deg: Option<f32>,
+    /// Cosine (default) or uniform solid angle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ao_distribution: Option<Distribution>,
+    /// Linear (default), quadratic or none. AO only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ao_attenuation: Option<Attenuation>,
+    /// Metric exit (default) or inward hemisphere signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_mode: Option<ThicknessMode>,
+    /// Hemisphere only. Positive bias in meters below thickness_range_m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 10000))]
+    pub thickness_min_m: Option<f32>,
+    /// Required for hemisphere. Rays per sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 2, max = 4096))]
+    pub thickness_rays: Option<u32>,
+    /// Hemisphere only. Full cone angle in degrees. Default 180.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 180))]
+    pub thickness_spread_deg: Option<f32>,
+    /// Hemisphere only. Default cosine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_distribution: Option<Distribution>,
+    /// Evenly spaced ring probes. Default 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 4, max = 256))]
+    pub curvature_rays: Option<u32>,
+    /// Material (default), pair, OBJ object, OBJ group or linear vertex RGB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_source: Option<IdSource>,
     /// Symmetric signed distance in meters for height, positive along the Low normal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = 10000))]
@@ -211,6 +254,7 @@ pub struct Params {
     /// Width and height, 1..4096 each.
     pub resolution_px: [u32; 2],
     /// +Y or -Y for tangent-space normals only.
+    #[serde(default = "default_y")]
     pub normal_y: String,
     #[schemars(range(max = 64))]
     pub padding_px: u32,
@@ -223,7 +267,7 @@ pub struct Params {
     #[serde(default)]
     #[schemars(range(min = 0, max = 10000))]
     pub rear_m: f32,
-    /// Required for ao or bent_normal, in meters, greater than 0.00001.
+    /// Required for ao or bent_normal, in meters, greater than ao_min_m (default 0.00001).
     #[schemars(range(max = 10000))]
     pub ao_distance_m: Option<f32>,
     #[schemars(range(min = 1, max = 4096))]
@@ -231,13 +275,16 @@ pub struct Params {
     /// Positive radius in meters for curvature.
     #[schemars(range(max = 10000))]
     pub curvature_radius_m: Option<f32>,
-    /// Positive normalization distance in meters for thickness.
+    /// White point for metric thickness or maximum search distance for hemisphere, in meters.
     #[schemars(range(max = 10000))]
     pub thickness_range_m: Option<f32>,
     /// Defaults to a separate PNG for every selected map.
     pub outputs: Option<Vec<Layout>>,
 }
 
+fn default_y() -> String {
+    "+Y".into()
+}
 fn default_bit_depth() -> u8 {
     8
 }
@@ -259,6 +306,18 @@ impl Params {
     // Missing distances are meaningful only for LOD0. Check the raw
     // fields before deserialization can supply either distance as zero.
     pub(crate) fn require_projection(raw: &Value) -> Result<()> {
+        if raw.get("normal_y").is_none()
+            && (raw["bent_space"] == "tangent"
+                || raw["maps"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|m| m == "normal_ts")))
+        {
+            return Err(invalid(
+                "MISSING_FIELD",
+                "Tangent outputs require an explicit +Y or -Y",
+            )
+            .at("params.normal_y"));
+        }
         if raw["mode"] != "lod0" {
             for key in ["front_m", "rear_m"] {
                 if raw.get(key).is_none() {
@@ -289,6 +348,9 @@ impl Params {
     }
 
     pub(crate) fn report_settings(&self, result: &mut Value) {
+        if let Some(q) = self.quality_report() {
+            result["quality"] = q;
+        }
         if let Some(range) = self.height_range_m {
             result["height_range_m"] = json!(range);
         }
@@ -327,10 +389,11 @@ impl Params {
             )
             .at("params.backend"));
         }
-        if self.mode == BakeMode::Lod0 && selected.contains(&Map::Height) {
+        self.validate_quality()?;
+        if self.mode != BakeMode::HighToLow && selected.contains(&Map::Height) {
             return Err(invalid(
                 "HEIGHT_REQUIRES_HIGH",
-                "Signed displacement requires a High source",
+                "Signed displacement requires high_to_low for the entire job",
             )
             .at("params.maps"));
         }
@@ -346,9 +409,9 @@ impl Params {
             .at("params.height_range_m"));
         }
         if self.opacity_source.is_some() && !selected.contains(&Map::Opacity)
-            || self.projection_mask() && self.mode == BakeMode::Lod0
+            || self.projection_mask() && self.mode != BakeMode::HighToLow
         {
-            return Err(invalid("OPACITY_SOURCE", "Select opacity. Projection requires high_to_low. For lod0 provide material opacity").at("params.opacity_source"));
+            return Err(invalid("OPACITY_SOURCE", "Select opacity. Projection requires high_to_low. For lod0 or mixed provide material opacity").at("params.opacity_source"));
         }
         if self.bent_space.is_some() && !selected.contains(&Map::BentNormal) {
             return Err(
@@ -385,12 +448,14 @@ impl Params {
             || !matches!(self.normal_y.as_str(), "+Y" | "-Y")
             || self.padding_px > 64
             || !(1..=8).contains(&self.samples_per_axis)
-            || (self.front_m + self.rear_m > 0.) != (self.mode == BakeMode::HighToLow)
+            || (self.front_m + self.rear_m > 0.) != (self.mode != BakeMode::Lod0)
             || [self.front_m, self.rear_m]
                 .iter()
                 .any(|v| !(0.0..=10000.).contains(v))
             || self.ao_rays.is_some_and(|v| !(1..=4096).contains(&v))
-            || self.ao_distance_m.is_some_and(|v| !valid(v) || v <= BIAS)
+            || self
+                .ao_distance_m
+                .is_some_and(|v| !valid(v) || v <= self.ao_min_m.unwrap_or(BIAS))
             || [self.curvature_radius_m, self.thickness_range_m]
                 .iter()
                 .flatten()
@@ -526,6 +591,10 @@ pub struct Pair {
     /// Required in high_to_low mode. Omit High and cage fields for lod0.
     pub high: Option<String>,
     pub low: String,
+    /// Required only for mixed jobs. Each pair chooses a concrete mode.
+    pub mode: Option<PairMode>,
+    /// Omit for unassigned OBJ faces when no material data is sampled.
+    #[serde(default)]
     pub materials: Vec<String>,
     /// Optional source data keyed by exact OBJ material name.
     #[serde(default)]
