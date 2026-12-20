@@ -275,3 +275,62 @@ fn many_sets_limit_only_the_reply() {
     );
     assert!(!d.join("rejected").exists());
 }
+
+#[test]
+fn feature_catalog_matches_build_and_packaged_guides() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let desc = call(d, &["describe", "--json"], b"", 0);
+    let list = call(d, &["describe", "--features", "--json"], b"", 0);
+    assert_eq!(list["version"], desc["version"]);
+    assert_eq!(list["release_tag"], desc["release_tag"]);
+    assert_eq!(list["index"], desc["documentation"]["index"]);
+    assert_eq!(desc["documentation"]["list"], "describe --features --json");
+    assert_eq!(
+        desc["documentation"]["read"],
+        "describe --feature <name> --json"
+    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let index = fs::read_to_string(root.join(list["index"].as_str().unwrap())).unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    for entry in list["features"].as_array().unwrap() {
+        let name = entry["name"].as_str().unwrap();
+        assert!(names.insert(name), "duplicate feature {name}");
+        let included = match name {
+            "gpu" | "dxr" => desc["features"]
+                .as_array()
+                .unwrap()
+                .contains(&entry["name"]),
+            _ => true,
+        };
+        assert_eq!(entry["available"], included, "{name}");
+        let summary = entry["description"].as_str().unwrap();
+        assert!(!summary.is_empty());
+        let relative = format!("features/{name}.md");
+        assert!(index.contains(&format!("[`{name}`]({relative}) — {summary}")));
+        assert_eq!(entry["doc"], format!("docs/{relative}"));
+        let detail = call(d, &["describe", "--feature", name, "--json"], b"", 0);
+        assert_eq!(detail["feature"], *entry);
+        assert_eq!(detail["index"], list["index"]);
+        let markdown = fs::read_to_string(root.join(entry["doc"].as_str().unwrap())).unwrap();
+        assert_eq!(detail["markdown"], markdown);
+        assert!(markdown.contains("[All features](../usage.md)"));
+    }
+    for group in ["operations", "maps", "formats", "features"] {
+        for item in desc[group].as_array().unwrap() {
+            assert!(names.contains(item.as_str().unwrap()), "{item} missing");
+        }
+    }
+    let files = fs::read_dir(root.join("docs/features")).unwrap();
+    for path in files.map(|p| p.unwrap().path()) {
+        if path.extension().is_some_and(|e| e == "md") {
+            assert!(names.contains(path.file_stem().unwrap().to_str().unwrap()));
+        }
+    }
+    for invalid in ["unknown", "../Cargo.toml", "", "NORMAL_OS"] {
+        let err = call(d, &["describe", "--feature", invalid, "--json"], b"", 2);
+        assert_eq!(err["error"]["code"], "UNKNOWN_FEATURE");
+        assert_eq!(err["error"]["field"], "feature");
+    }
+    assert_eq!(fs::read_dir(d).unwrap().count(), 0);
+}

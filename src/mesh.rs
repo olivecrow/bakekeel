@@ -1,5 +1,5 @@
 use crate::*;
-use glam::{DVec2, Mat4, Vec2, Vec3, Vec4};
+use glam::{DVec2, Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Default)]
@@ -9,14 +9,13 @@ pub struct Face {
     pub uv: [Vec2; 3],
     pub tangent: [Vec4; 3],
     pub cage: Option<[Vec3; 3]>,
-    pub indices: [usize; 3],
     pub group: usize,
 }
-pub struct Mesh {
-    pub faces: Vec<Face>,
-    pub vertices: usize,
+// MikkTSpace writes into the final Low faces in place.
+pub struct Mesh<'a> {
+    pub faces: &'a mut [(usize, Face)],
 }
-impl bevy_mikktspace::Geometry for Mesh {
+impl bevy_mikktspace::Geometry for Mesh<'_> {
     fn num_faces(&self) -> usize {
         self.faces.len()
     }
@@ -24,18 +23,51 @@ impl bevy_mikktspace::Geometry for Mesh {
         3
     }
     fn position(&self, i: usize, j: usize) -> [f32; 3] {
-        self.faces[i].p[j].to_array()
+        self.faces[i].1.p[j].to_array()
     }
     fn normal(&self, i: usize, j: usize) -> [f32; 3] {
-        self.faces[i].n[j].to_array()
+        self.faces[i].1.n[j].to_array()
     }
     fn tex_coord(&self, i: usize, j: usize) -> [f32; 2] {
-        self.faces[i].uv[j].to_array()
+        self.faces[i].1.uv[j].to_array()
     }
     fn set_tangent(&mut self, t: Option<bevy_mikktspace::TangentSpace>, i: usize, j: usize) {
         if let Some(t) = t {
-            self.faces[i].tangent[j] = t.tangent_encoded().into()
+            self.faces[i].1.tangent[j] = t.tangent_encoded().into()
         }
+    }
+}
+// Keep High geometry indexed. Only Low needs texture coordinates,
+// tangent frames and cage storage. Indices are validated at parse time.
+#[derive(Default)]
+pub struct Triangle {
+    pub n: [Vec3; 3],
+    indices: [u32; 3],
+    pub group: u32,
+}
+pub struct IndexedMesh {
+    pub faces: Vec<Triangle>,
+    vertices: Vec<Vec3>,
+    uvs: Vec<[Vec2; 3]>,
+}
+impl IndexedMesh {
+    pub fn points(&self, f: &Triangle) -> [Vec3; 3] {
+        f.indices.map(|i| self.vertices[i as usize])
+    }
+    fn reverse(&mut self) {
+        for f in &mut self.faces {
+            f.indices.swap(1, 2);
+            f.n.swap(1, 2);
+        }
+        for uv in &mut self.uvs {
+            uv.swap(1, 2);
+        }
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.faces.iter().flat_map(|f| self.points(f)).fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), v| (lo.min(v), hi.max(v)),
+        )
     }
 }
 fn numbers<const N: usize>(s: &str) -> Option<[f32; N]> {
@@ -55,13 +87,15 @@ fn idx(s: &str, n: usize) -> Option<usize> {
     };
     (j < n).then_some(j)
 }
-fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<Mesh> {
+fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> {
     let src = std::str::from_utf8(bytes).map_err(|_| reject("OBJ_FORMAT", "Expected UTF-8 OBJ"))?;
     let normal = m.inverse().transpose();
     let mut pos = Vec::new();
     let mut uv = Vec::new();
     let mut ns = Vec::new();
     let mut faces = Vec::new();
+    let mut uvs = Vec::new();
+    let sign = m.determinant().signum();
     let mut material = None;
     for (line, s) in src.lines().enumerate() {
         let s = s.split('#').next().unwrap().trim();
@@ -107,16 +141,16 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<Mesh> {
                 {
                     return Err(reject("MATERIAL", "Unknown or ambiguous OBJ material"));
                 }
-                let mut tri = Face::default();
+                let mut tri = Triangle::default();
+                let mut uv_tri = [Vec2::ZERO; 3];
                 let mut corners = rest.split_whitespace();
-                for j in 0..3 {
+                for (j, uv_corner) in uv_tri.iter_mut().enumerate() {
                     let mut c = corners.next().ok_or_else(bad)?.split('/');
                     let i = idx(c.next().ok_or_else(bad)?, pos.len()).ok_or_else(bad)?;
-                    tri.indices[j] = i;
-                    tri.p[j] = pos[i];
+                    tri.indices[j] = u32::try_from(i).map_err(|_| bad())?;
                     match c.next() {
                         Some(s) if !s.is_empty() => {
-                            tri.uv[j] = uv[idx(s, uv.len()).ok_or_else(bad)?]
+                            *uv_corner = uv[idx(s, uv.len()).ok_or_else(bad)?]
                         }
                         _ if role == "low" => {
                             return Err(reject("UV_MISSING", "Low needs face-indexed UVs"));
@@ -133,9 +167,8 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<Mesh> {
                 if corners.next().is_some() {
                     return Err(reject("TRIANGLES_ONLY", "Triangulate before export"));
                 }
-                let [a, b, c] = tri.p;
-                let f = (b - a).cross(c - a).try_normalize().ok_or_else(bad)?
-                    * m.determinant().signum();
+                let [a, b, c] = tri.indices.map(|i| pos[i as usize]);
+                let f = (b - a).cross(c - a).try_normalize().ok_or_else(bad)? * sign;
                 for n in &mut tri.n {
                     if *n == Vec3::ZERO {
                         *n = f
@@ -143,6 +176,12 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<Mesh> {
                     if n.dot(f) <= 0. {
                         return Err(reject("WINDING", "Normals oppose or graze the face"));
                     }
+                }
+                if faces.len() >= u32::MAX as usize {
+                    return Err(bad());
+                }
+                if role == "low" {
+                    uvs.push(uv_tri);
                 }
                 faces.push(tri)
             }
@@ -152,9 +191,10 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<Mesh> {
     if faces.is_empty() {
         return Err(reject("EMPTY_MESH", role));
     }
-    Ok(Mesh {
+    Ok(IndexedMesh {
         faces,
-        vertices: pos.len(),
+        vertices: pos,
+        uvs,
     })
 }
 struct Groups(Vec<usize>);
@@ -172,24 +212,29 @@ impl Groups {
         self.0[a] = b
     }
 }
-fn group(mesh: &mut Mesh, low: bool, closed: bool) -> Result<()> {
-    let mut edges = HashMap::new();
+fn group(mesh: &mut IndexedMesh, low: bool, closed: bool) -> Result<()> {
+    let mut edges = HashMap::with_capacity(mesh.faces.len() * 3 / 2 + 1);
     let mut groups = Groups((0..mesh.faces.len()).collect());
     for (i, f) in mesh.faces.iter().enumerate() {
         for j in 0..3 {
             let k = (j + 1) % 3;
             let (a, b) = (f.indices[j], f.indices[k]);
-            let v = edges.entry((a.min(b), a.max(b))).or_insert((i, j, false));
-            if v.0 == i {
+            let key = ((a.min(b) as u64) << 32) | a.max(b) as u64;
+            let v = edges.entry(key).or_insert((i as u32, j as u8, false));
+            let (other, corner) = (v.0 as usize, v.1 as usize);
+            if other == i {
                 continue;
             }
-            let prev = &mesh.faces[v.0];
-            if v.2 || prev.indices[v.1] != b {
+            let prev = &mesh.faces[other];
+            if v.2 || prev.indices[corner] != b {
                 return Err(reject("WINDING", "Inconsistent or nonmanifold edge"));
             }
             v.2 = true;
-            if !low || (prev.uv[v.1] == f.uv[k] && prev.uv[(v.1 + 1) % 3] == f.uv[j]) {
-                groups.join(v.0, i)
+            if !low
+                || (mesh.uvs[other][corner] == mesh.uvs[i][k]
+                    && mesh.uvs[other][(corner + 1) % 3] == mesh.uvs[i][j])
+            {
+                groups.join(other, i)
             }
         }
     }
@@ -199,11 +244,12 @@ fn group(mesh: &mut Mesh, low: bool, closed: bool) -> Result<()> {
             "Thickness requires closed High geometry",
         ));
     }
+    drop(edges);
     let mut volumes = HashMap::new();
     for (i, f) in mesh.faces.iter_mut().enumerate() {
-        f.group = groups.root(i);
+        f.group = groups.root(i) as u32;
         if closed {
-            let [a, b, c] = f.p.map(|v| v.as_dvec3());
+            let [a, b, c] = f.indices.map(|i| mesh.vertices[i as usize].as_dvec3());
             *volumes.entry(f.group).or_insert(0.) += a.dot(b.cross(c));
         }
     }
@@ -281,7 +327,10 @@ fn audit(faces: &[(usize, Face)], params: &Params) -> Result<()> {
 pub struct Scene {
     pub inputs: BTreeMap<PathBuf, String>,
     pub ids: Vec<String>,
-    pub high: Vec<Mesh>,
+    pub high: Vec<IndexedMesh>,
+    // One matrix per pair only for normal_os. A shared atlas can contain
+    // multiple independent object frames.
+    pub normal_to_object: Vec<Mat3>,
     pub sets: BTreeMap<String, Vec<(usize, Face)>>,
 }
 pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene> {
@@ -308,6 +357,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         inputs,
         ids: vec![],
         high: vec![],
+        normal_to_object: vec![],
         sets: BTreeMap::new(),
     };
     for (i, p) in a.pairs.iter().enumerate() {
@@ -336,7 +386,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         if !m.is_finite() || !m.inverse().is_finite() || m.row(3) != Vec4::W {
             return Err(reject("TRANSFORM", "Expected invertible affine transform"));
         }
-        let mut read = |name: &str, role: &str, digest: &Option<String>| -> Result<Mesh> {
+        let mut read = |name: &str, role: &str, digest: &Option<String>| -> Result<IndexedMesh> {
             let path = Path::new(name);
             if !path.components().all(|c| {
                 matches!(
@@ -372,9 +422,9 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
                         proof.channel == p.uv_channel
                             && hash == proof.low_sha256
                             && obj
-                                .faces
+                                .uvs
                                 .iter()
-                                .flat_map(|f| f.uv.map(|v| v.to_array()))
+                                .flat_map(|uv| uv.map(|v| v.to_array()))
                                 .eq(proof.corners.iter().copied())
                     }
                 };
@@ -389,63 +439,136 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         };
         let mut high = read(&p.high, "high", &p.high_sha256)?;
         let mut low = read(&p.low, "low", &p.low_sha256)?;
-        if let Some(c) = &p.cage {
-            let cage = read(c, "cage", &p.cage_sha256)?;
-            if cage.vertices != low.vertices || cage.faces.len() != low.faces.len() {
-                return Err(reject("CAGE_TOPOLOGY", c));
-            }
-            for (l, f) in low.faces.iter_mut().zip(cage.faces) {
-                if l.indices != f.indices {
-                    return Err(reject("CAGE_TOPOLOGY", c));
-                }
-                if (0..3).any(|j| (f.p[j] - l.p[j]).dot(l.n[j]) <= 0.) {
-                    return Err(reject("CAGE_DIRECTION", c));
-                }
-                l.cage = Some(f.p);
+        let mut cage = p
+            .cage
+            .as_ref()
+            .map(|name| read(name, "cage", &p.cage_sha256))
+            .transpose()?;
+        if m.determinant() < 0. {
+            high.reverse();
+            low.reverse();
+            if let Some(c) = &mut cage {
+                c.reverse();
             }
         }
-        for f in high.faces.iter_mut().chain(&mut low.faces) {
-            if m.determinant() < 0. {
-                f.p.swap(1, 2);
-                f.indices.swap(1, 2);
-                f.uv.swap(1, 2);
-                f.n.swap(1, 2);
-                if let Some(c) = &mut f.cage {
-                    c.swap(1, 2)
+        let mut reach = params.front_m.max(params.rear_m);
+        if let Some(c) = &cage {
+            if c.vertices.len() != low.vertices.len() || c.faces.len() != low.faces.len() {
+                return Err(reject("CAGE_TOPOLOGY", "Cage and Low counts differ"));
+            }
+            for (l, f) in low.faces.iter().zip(&c.faces) {
+                if l.indices != f.indices {
+                    return Err(reject("CAGE_TOPOLOGY", "Cage and Low face indices differ"));
+                }
+                let a = c.points(f);
+                let b = low.points(l);
+                for j in 0..3 {
+                    if (a[j] - b[j]).dot(l.n[j]) <= 0. {
+                        return Err(reject("CAGE_DIRECTION", "Cage must be outside Low"));
+                    }
+                    reach = reach.max(a[j].distance(b[j]));
                 }
             }
         }
         group(&mut low, true, false)?;
         group(&mut high, false, params.maps.contains(&Map::Thickness))?;
-        let bounds = |mesh: &Mesh| {
-            mesh.faces.iter().flat_map(|f| f.p).fold(
-                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                |(lo, hi), v| (lo.min(v), hi.max(v)),
-            )
-        };
-        let (lo, hi) = bounds(&low);
-        let (a, b) = bounds(&high);
-        let reach = low
-            .faces
-            .iter()
-            .filter_map(|f| {
-                f.cage
-                    .map(|c| (0..3).map(|j| c[j].distance(f.p[j])).fold(0., f32::max))
-            })
-            .fold(params.front_m.max(params.rear_m), f32::max);
+        let (lo, hi) = low.bounds();
+        let (a, b) = high.bounds();
         if (a - hi).max_element() > reach || (lo - b).max_element() > reach {
             return Err(reject("BOUNDS", "High outside projection bounds"));
+        }
+        if params.maps.contains(&Map::NormalOs) {
+            // Loading applies M^-T to normals. Undo that with M^T, omitting translation.
+            scene.normal_to_object.push(Mat3::from_mat4(m).transpose());
         }
         scene.ids.push(p.id.clone());
         scene
             .sets
             .entry(p.set.clone())
             .or_default()
-            .extend(low.faces.into_iter().map(|f| (i, f)));
+            .extend(low.faces.iter().enumerate().map(|(j, f)| {
+                let face = Face {
+                    p: low.points(f),
+                    n: f.n,
+                    uv: low.uvs[j],
+                    group: f.group as usize,
+                    cage: cage.as_ref().map(|c| c.points(&c.faces[j])),
+                    tangent: [Vec4::ZERO; 3],
+                };
+                (i, face)
+            }));
         scene.high.push(high);
     }
     for faces in scene.sets.values() {
         audit(faces, params)?
     }
     Ok(scene)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bvh::{Mode, Tree};
+
+    #[test]
+    fn local_ao_bounds_keep_real_occluders() {
+        // Sloped banks around several troughs. Compare every candidate
+        // with the primary traversal, which bypasses all AO cone tests.
+        let mut mesh = IndexedMesh {
+            vertices: vec![],
+            faces: vec![],
+            uvs: vec![],
+        };
+        const SIDE: u32 = 20;
+        for z in 0..=SIDE {
+            for x in 0..=SIDE {
+                let slope = (x as f32 * 0.8).sin() * 0.45 + (z as f32 * 0.6).sin() * 0.19;
+                // Leave a flat strip farther than the AO radius from the banks.
+                let y = slope * ((12. - x as f32) / 3.).clamp(0., 1.);
+                mesh.vertices.push(Vec3::new(x as f32, y, -(z as f32)));
+            }
+        }
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                let i = z * (SIDE + 1) + x;
+                for indices in [[i, i + 1, i + SIDE + 2], [i, i + SIDE + 2, i + SIDE + 1]] {
+                    mesh.faces.push(Triangle {
+                        indices,
+                        n: [Vec3::Y; 3],
+                        group: 0,
+                    });
+                }
+            }
+        }
+        let reach = 5.;
+        let tree = Tree::new(&mesh, Some(reach));
+        let mut hits = 0;
+        let mut tighter = 0;
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                let p = Vec3::new(x as f32 + 0.37, 2., -(z as f32 + 0.63));
+                let h = tree.trace(p, -Vec3::Y, 0., 4., Mode::Primary).unwrap();
+                let cone = tree.local_cone(h);
+                let fraction = cone.occluding_fraction(h.normal);
+                if fraction < tree.cone().occluding_fraction(h.normal) {
+                    tighter += 1;
+                }
+                for k in 0..48 {
+                    let (s, c) = (k as f32 * 2.4).sin_cos();
+                    let d = Vec3::new(c, (k as f32 + 0.5) / 64., s).normalize();
+                    let exact = tree
+                        .trace(h.point, d, BIAS, reach, Mode::Primary)
+                        .filter(|v| !v.back)
+                        .map_or(reach, |v| v.distance);
+                    assert_eq!(tree.distance(h.point, d, BIAS, reach), exact);
+                    if exact < reach {
+                        hits += 1;
+                        assert!(!cone.clear(d));
+                        assert!(d.dot(h.normal).powi(2) <= fraction);
+                    }
+                }
+            }
+        }
+        assert!(hits > 100 && tighter > 0, "hits {hits}, tighter {tighter}");
+    }
 }

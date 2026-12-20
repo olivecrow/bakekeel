@@ -1,15 +1,21 @@
-# BakeKeel · agent quick start
+# BakeKeel
 
-Run `.\bakekeel.exe describe --json` once per build. For new options use `.\bakekeel.exe describe run --schema --json`.
+Run `.\bakekeel.exe describe --json` once. See the [feature index](docs/usage.md) or query the executable.
 
-In PowerShell at the package root run `.\bakekeel.exe plan --request examples/job.json --json`, then `.\bakekeel.exe run --request examples/job.json --json`. Use a fresh output directory each time.
-
-Save this as `check.json` at the package root.
-
-```json
-{"interface_version":1,"request_id":"verify","inputs":{"result":"examples/out/slab-1/keel_result.json"},"params":{}}
+```powershell
+.\bakekeel.exe describe --features --json
+.\bakekeel.exe describe --feature normal_os --json
+.\bakekeel.exe describe run --schema --json
 ```
 
-Run `.\bakekeel.exe check --request check.json --json`. Require exit 0 and `passed:true`. Exit 3 means failed checks, 2 means fix the request, 1 means execution or validation could not finish. Read `diagnostics` or `error.code`.
+Select `params.maps` including `normal_ts`, `normal_os` or both. For refinement include tangent normals from the first bake. Match Low MikkTSpace, mirrored signs and `normal_y`. Keep maps separate, including AO, curvature and valid thickness. Record sets, UV revision, ranges and coverage. Never derive normals from color or height. For Low alone require advertised self-baking. Never duplicate Low.
 
-[Full bake and channel mapping](docs/usage.md)
+Use a fresh destination.
+
+```powershell
+.\bakekeel.exe plan --request examples/job.json --json
+.\bakekeel.exe run --request examples/job.json --json
+.\bakekeel.exe check --request examples/verify.json --json
+```
+
+Require exit 0 and `passed:true`. Exit 3 means rejected, 2 invalid, 1 incomplete.
