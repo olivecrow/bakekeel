@@ -1,7 +1,7 @@
 use crate::image::{Format, Image};
 use crate::{
     bvh::{Hit, Mode, Tree},
-    mesh::{Face, Mesh},
+    mesh::{Face, FaceData, Mesh},
     world::{Neighbours, World},
     *,
 };
@@ -237,9 +237,13 @@ impl Context<'_> {
         pixel.pair = r.pair;
         let world = self.tracer.cpu();
         let h = if p.mode == BakeMode::Lod0 {
-            Hit::on_surface(pos, n, f.component)
+            let mut h = Hit::on_surface(pos, n, f.component);
+            if let FaceData::Relief(normals) = f.aux {
+                h.mapped = interpolate(normals, b).normalize();
+            }
+            h
         } else {
-            let (start, d, len) = if let Some(c) = f.cage {
+            let (start, d, len) = if let FaceData::Cage(c) = f.aux {
                 let a = interpolate(c, b);
                 let ray = pos - a;
                 (a, ray.normalize(), ray.length() + p.rear_m)
@@ -262,21 +266,21 @@ impl Context<'_> {
             }
             h
         };
-        if self.tangent && p.mode == BakeMode::Lod0 {
+        if self.tangent && p.mode == BakeMode::Lod0 && h.mapped == n {
             pixel.normal_ts += Vec3::Z;
         } else if self.tangent {
             let t = interpolate(f.tangent.map(|v| v.truncate()), b);
             let t = (t - n * t.dot(n)).normalize();
             let bitangent = n.cross(t) * f.tangent[0].w;
-            pixel.normal_ts += Vec3::new(t.dot(h.normal), bitangent.dot(h.normal), n.dot(h.normal));
+            pixel.normal_ts += Vec3::new(t.dot(h.mapped), bitangent.dot(h.mapped), n.dot(h.mapped));
         }
         // Convert each hit before averaging. Non-uniform transforms change
         // vector length, so normalize each sample in its own object frame.
         if let Some(&m) = self.normal_to_object.get(r.pair) {
             pixel.normal_os += if m == Mat3::IDENTITY {
-                h.normal
+                h.mapped
             } else {
-                (m * h.normal).normalize()
+                (m * h.mapped).normalize()
             };
         }
         if !self.dirs.is_empty() {
@@ -600,12 +604,13 @@ pub fn render(
     let columns = w.div_ceil(TILE);
     let mut raster = Vec::with_capacity(faces.len());
 
+    let relief = params.adjusts_normals();
     for part in faces.chunk_by_mut(|a, b| a.0 == b.0) {
         cancelled(cancel)?;
         let pair = part[0].0;
         let chart_base = raster.len() + 1;
         let mut m = Mesh { faces: part };
-        if ctx.tangent && params.mode != BakeMode::Lod0 {
+        if ctx.tangent && (params.mode != BakeMode::Lod0 || relief) {
             bevy_mikktspace::generate_tangents(&mut m)
                 .map_err(|_| reject("TANGENTS", "MikkTSpace failed"))?;
             if m.faces
@@ -650,15 +655,19 @@ pub fn render(
                     p: f.p.map(|v| v.to_array()),
                     n: f.n.map(|v| v.to_array()),
                     t: f.tangent.map(|v| v.truncate().to_array()),
-                    cage: f.cage.unwrap_or_default().map(|v| v.to_array()),
+                    aux: match f.aux {
+                        FaceData::None => [[0.; 3]; 3],
+                        FaceData::Cage(v) | FaceData::Relief(v) => v.map(|x| x.to_array()),
+                    },
                     sign: f.tangent[0].w,
                     root: session.root(r.pair),
                     object: match normal_to_object.get(r.pair) {
                         Some(m) if *m != Mat3::IDENTITY => r.pair as u32,
                         _ => u32::MAX,
                     },
-                    flags: u32::from(f.cage.is_some())
-                        | (u32::from(params.mode == BakeMode::Lod0) << 1),
+                    flags: u32::from(matches!(f.aux, FaceData::Cage(_)))
+                        | (u32::from(params.mode == BakeMode::Lod0) << 1)
+                        | (u32::from(relief) << 2),
                     component: f.component,
                     origin: r.origin.to_array(),
                     du: r.du.to_array(),

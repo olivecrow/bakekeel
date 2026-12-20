@@ -62,6 +62,7 @@ const GUIDES: &[Guide] = &[
     guide!("normal_ts"),
     guide!("normal_os"),
     guide!("normals"),
+    guide!("relief_bands"),
     guide!("ao"),
     guide!("curvature"),
     guide!("thickness"),

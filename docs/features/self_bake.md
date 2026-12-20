@@ -14,4 +14,6 @@ Each UV sample takes the exact Low position and interpolated shading normal. Wit
 
 Every set is evaluated. The default [High to Low mode](full_bake.md) still requires High and projection distances.
 
+To modify normal strength without moving the mesh, apply [width and height ranges](relief_bands.md). The tangent map then represents the difference from the original Low frame. Try the [two-height example](relief_bands.md#two-heights-in-one-lod0-job) with one Low mesh and two sets.
+
 [All features](../usage.md)

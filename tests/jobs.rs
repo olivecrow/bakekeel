@@ -1340,3 +1340,6 @@ fn lod0_closed_shells_cross_uv_seams_and_sets() {
 fn lod0_gpu_matches_cpu() {
     lod0_plate_jobs(true)
 }
+
+#[path = "jobs/relief.rs"]
+mod relief;

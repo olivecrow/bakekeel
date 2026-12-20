@@ -118,7 +118,7 @@ struct Hardware {
     stamp: u64,
     root: ID3D12RootSignature,
     pipe: ID3D12PipelineState,
-    inputs: [Option<ID3D12Resource>; 11],
+    inputs: [Option<ID3D12Resource>; 12],
     bottom: Option<ID3D12Resource>,
     // Rust drops fields in declaration order. Unload D3D12 last.
     _runtime: Runtime,
@@ -564,7 +564,7 @@ impl Readback<'_> {
         let h = self.gpu.hw.lock().unwrap();
         let base = address(h.inputs[0].as_ref().unwrap());
         const _: () = assert!(size_of::<Constants>() == 16 * 4);
-        // SAFETY: The embedded root signature has 16 constants, SRVs t0..t10
+        // SAFETY: The embedded root signature has 16 constants, SRVs t0..t11
         // and UAV u0. Only unused optional SRVs receive a placeholder address.
         // Inputs live through the band fence. Dispatch ranges never overlap.
         unsafe {

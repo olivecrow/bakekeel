@@ -378,6 +378,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
     } else {
         (document, raw, None)
     };
+    Params::require_projection(&record["params"]).map_err(|_| bad())?;
     let m: Manifest = serde_json::from_value(record).map_err(|_| bad())?;
     if let Some(doc) = wrapper {
         let report = &doc["result"];
@@ -401,6 +402,11 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
                 .get("mode")
                 .map_or(m.params.mode != BakeMode::HighToLow, |v| {
                     *v != json!(m.params.mode)
+                })
+            || report
+                .get("relief_bands")
+                .map_or(!m.params.relief_bands.is_empty(), |v| {
+                    m.params.relief_bands.is_empty() || *v != json!(m.params.relief_bands)
                 })
             || report["gpu_device"] != json!(m.gpu_device)
             || report["gpu_api"] != json!(m.gpu_api)
@@ -466,6 +472,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         }
     }
     let mut result = json!({"mode":m.params.mode,"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
+    m.params.report_bands(&mut result);
     m.gpu_report(&mut result);
     Ok(coverage_reply(result, &m.coverage))
 }
@@ -525,6 +532,11 @@ fn publish(
         outputs: vec![],
         timings_ms: BTreeMap::new(),
     };
+    if params.adjusts_normals() {
+        let t = Instant::now();
+        mesh::relief::prepare(scene, params, cancel)?;
+        m.timings_ms.insert("relief".into(), ms(t));
+    }
     // LOD0 normals are direct raster samples. No rays or acceleration
     // structures are needed when all requested maps are normals.
     if params.mode == BakeMode::Lod0
@@ -630,6 +642,7 @@ fn publish(
     m.timings_ms.insert("verified".into(), ms(start));
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
     let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
+    m.params.report_bands(&mut result);
     m.gpu_report(&mut result);
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
@@ -704,12 +717,11 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         );
     }
     if op == "check" {
-        return Ok((
-            json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
+        let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
             "high_triangles":high_triangles,
-            "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()}),
-            vec![],
-        ));
+            "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()});
+        params.report_bands(&mut result);
+        return Ok((result, vec![]));
     }
     let file_count = scene.sets.len() * layouts.len() + 2;
     let files: Vec<_> = scene
@@ -728,6 +740,7 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         "high_triangles":high_triangles,
         "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>(),
         "inputs":scene.inputs.keys().filter_map(|p|pathdiff::diff_paths(p,&input_base)).take(16).collect::<Vec<_>>(),"blockers":[]});
+    params.report_bands(&mut data);
     if scene.inputs.len() > 16 {
         data["inputs_total"] = json!(scene.inputs.len());
         data["truncated"] = json!(true)

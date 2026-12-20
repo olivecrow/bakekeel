@@ -69,7 +69,7 @@ pub(crate) struct Low {
     pub p: [V; 3],
     pub n: [V; 3],
     pub t: [V; 3],
-    pub cage: [V; 3],
+    pub aux: [V; 3],
     pub sign: f32,
     pub root: u32,
     pub object: u32,
@@ -203,9 +203,17 @@ impl Session {
             {
                 let mut data = Vec::with_capacity(tris);
                 for tree in trees {
-                    data.extend(tree.gpu_normals());
+                    data.extend(tree.gpu_normals(false));
                 }
                 compute.input(2, &data)?;
+            }
+            if p.mode == BakeMode::HighToLow && p.adjusts_normals() {
+                cancelled(cancel)?;
+                let mut data = Vec::with_capacity(tris);
+                for tree in trees {
+                    data.extend(tree.gpu_normals(true));
+                }
+                compute.input(11, &data)?;
             }
         }
         let clusters = if trees.len() > 1 {

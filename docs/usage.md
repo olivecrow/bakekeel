@@ -30,7 +30,7 @@ The first command lists build capabilities. The second returns every feature ID,
 
 ## Geometry
 
-- [`triangulated_obj`](features/triangulated_obj.md) — Bind High and Low geometry, materials, orientation and optional source digests.
+- [`triangulated_obj`](features/triangulated_obj.md) — Bind Low and optional High geometry, materials, orientation and optional source digests.
 - [`uv_proof`](features/uv_proof.md) — Validate atlas spacing and prove that a named UV channel matches the exported Low mesh.
 - [`transform`](features/transform.md) — Place each High, Low and cage together while retaining the original local normal axes.
 - [`cage`](features/cage.md) — Fit projection rays to the matching High mesh with a cage or front and rear distances.
@@ -58,15 +58,16 @@ The first command lists build capabilities. The second returns every feature ID,
 
 ## Choose normal maps
 
-- [`normal_ts`](features/normal_ts.md) — Bake High shading into the Low MikkTSpace frame with mirrored UV signs and a selectable Y convention.
-- [`normal_os`](features/normal_os.md) — Encode each pair’s local High shading normal in XYZ, even when placed parts share an atlas.
-- [`normals`](features/normals.md) — Write tangent and object normals from shared projection hits with separate vector averaging.
+- [`normal_ts`](features/normal_ts.md) — Bake source shading into the Low MikkTSpace frame with mirrored UV signs and a selectable Y convention.
+- [`normal_os`](features/normal_os.md) — Encode each pair’s local source shading normal in XYZ, even when placed parts share an atlas.
+- [`normals`](features/normals.md) — Write tangent and object normals from shared surface samples with separate vector averaging.
+- [`relief_bands`](features/relief_bands.md) — Adjust tangent and object normals by physical width and height while retaining the original AO, curvature and thickness.
 
 ## Maps
 
-- [`ao`](features/ao.md) — Measure accessibility across all High meshes and texture sets with a configurable radius and ray count.
+- [`ao`](features/ao.md) — Measure accessibility across all source meshes and texture sets with a configurable radius and ray count.
 - [`curvature`](features/curvature.md) — Estimate signed surface variation around each hit with a radius in meters.
-- [`thickness`](features/thickness.md) — Measure the distance to an exit on the same closed High component and normalize it to a chosen range.
+- [`thickness`](features/thickness.md) — Measure the distance to an exit on the same closed source component and normalize it to a chosen range.
 - [`channel_packing`](features/channel_packing.md) — Write grayscale, RGB or RGBA PNGs with selected components, scalar inversion and constants.
 
 ## Results and recovery

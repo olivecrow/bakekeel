@@ -1,6 +1,16 @@
+pub(crate) mod relief;
 use crate::*;
 use glam::{DVec2, Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::collections::{BTreeMap, HashMap};
+
+// Cage positions and adjusted direct normals are mutually exclusive.
+#[derive(Clone, Copy, Default)]
+pub enum FaceData {
+    #[default]
+    None,
+    Cage([Vec3; 3]),
+    Relief([Vec3; 3]),
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Face {
@@ -8,7 +18,7 @@ pub struct Face {
     pub n: [Vec3; 3],
     pub uv: [Vec2; 3],
     pub tangent: [Vec4; 3],
-    pub cage: Option<[Vec3; 3]>,
+    pub aux: FaceData,
     // UV chart and closed shell are independent. An exit can cross a UV seam.
     pub group: u32,
     pub component: u32,
@@ -49,6 +59,7 @@ pub struct Triangle {
 }
 pub struct IndexedMesh {
     pub faces: Vec<Triangle>,
+    pub adjusted: Vec<[Vec3; 3]>,
     vertices: Vec<Vec3>,
     uvs: Vec<[Vec2; 3]>,
 }
@@ -196,6 +207,7 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> 
     Ok(IndexedMesh {
         faces,
         vertices: pos,
+        adjusted: Vec::new(),
         uvs,
     })
 }
@@ -519,7 +531,9 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
                 uv: low.uvs[j],
                 group: f.group,
                 component: 0,
-                cage: cage.as_ref().map(|c| c.points(&c.faces[j])),
+                aux: cage
+                    .as_ref()
+                    .map_or(FaceData::None, |c| FaceData::Cage(c.points(&c.faces[j]))),
                 tangent: [Vec4::ZERO; 3],
             };
             (i, face)
@@ -528,8 +542,13 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         // the source hierarchy, with shell connectivity independent of UVs.
         let mut source = high.unwrap_or(low);
         source.uvs = Vec::new();
-        group(&mut source, false, params.maps.contains(&Map::Thickness))?;
-        if params.mode == BakeMode::Lod0 {
+        let thickness = params.maps.contains(&Map::Thickness);
+        // The Low chart pass already checked manifold edges. Only exit
+        // rays need a second grouping independent of UV connectivity.
+        if params.mode == BakeMode::HighToLow || thickness {
+            group(&mut source, false, thickness)?;
+        }
+        if params.mode == BakeMode::Lod0 && thickness {
             for ((_, face), tri) in faces[start..].iter_mut().zip(&source.faces) {
                 face.component = tri.group;
             }
@@ -555,6 +574,7 @@ mod tests {
             vertices: vec![],
             faces: vec![],
             uvs: vec![],
+            adjusted: vec![],
         };
         const SIDE: u32 = 20;
         for z in 0..=SIDE {

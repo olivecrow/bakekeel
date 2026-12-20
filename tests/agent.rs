@@ -61,7 +61,8 @@ fn self_contained_discovery_and_errors() {
     let d = dir.path();
     let desc = call(d, &["describe", "--json"], b"", 0);
     assert_eq!(desc["limits"]["request_bytes"], 8388608);
-    for name in ["file_jobs", "stdin"] {
+    assert_eq!(desc["modes"], json!(["high_to_low", "lod0"]));
+    for name in ["file_jobs", "stdin", "self_bake", "relief_bands"] {
         assert!(desc["features"].as_array().unwrap().contains(&json!(name)))
     }
     for op in ["plan", "run", "check"] {
@@ -73,6 +74,16 @@ fn self_contained_discovery_and_errors() {
             op != "run"
         );
         assert_eq!(s["effects"]["replaces_files"], false);
+        let defs = &s["request_schema"]["$defs"];
+        assert_eq!(defs["Params"]["properties"]["relief_bands"]["maxItems"], 16);
+        assert_eq!(
+            defs["ReliefBand"]["properties"]["max_width_m"]["exclusiveMinimum"],
+            0
+        );
+        assert_eq!(
+            s["result_schema"]["properties"]["relief_bands"]["maxItems"],
+            16
+        );
         for k in ["request_schema", "result_schema"] {
             assert_eq!(
                 s[k]["$schema"],

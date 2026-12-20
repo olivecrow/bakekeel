@@ -1,14 +1,14 @@
 # BakeKeel
 
-Run `.\bakekeel.exe describe --json` once. See the [feature index](docs/usage.md) or query the executable.
+Run `.\bakekeel.exe describe --json`. See the [feature index](docs/usage.md).
 
 ```powershell
 .\bakekeel.exe describe --features --json
-.\bakekeel.exe describe --feature normal_os --json
+.\bakekeel.exe describe --feature relief_bands --json
 .\bakekeel.exe describe run --schema --json
 ```
 
-Select `params.maps` including `normal_ts`, `normal_os` or both. For refinement include tangent normals from the first bake. Match Low MikkTSpace, mirrored signs and `normal_y`. Keep maps separate, including AO, curvature and valid thickness. Record sets, UV revision, ranges and coverage. Never derive normals from color or height. For Low alone require advertised self-baking. Never duplicate Low.
+Select `normal_ts`, `normal_os` or both in `params.maps`. Refine from baked tangents. Match MikkTSpace, mirrored signs and `normal_y`. Keep scalar maps separate. Record sets, UVs, ranges and coverage. Never infer normals from color or height. For Low alone require `self_bake` and set `params.mode` to `lod0`. Use `relief_bands` for width and height in meters.
 
 Use a fresh destination.
 

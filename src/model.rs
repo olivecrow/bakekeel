@@ -66,6 +66,50 @@ pub enum Backend {
     Gpu,
 }
 
+/// Shape a range of physical surface wavelengths, optionally gated by
+/// local peak-to-trough height. Both lengths use meters after placement.
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReliefBand {
+    /// Lower wavelength cutoff. Zero includes all finer detail.
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 10000))]
+    pub min_width_m: f64,
+    /// Upper wavelength cutoff, strictly greater than min_width_m.
+    #[schemars(range(min = 0, max = 10000))]
+    pub max_width_m: f64,
+    /// Inclusive lower relief height.
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 10000))]
+    pub min_height_m: f64,
+    /// Exclusive upper relief height. Omit for no upper bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 10000))]
+    pub max_height_m: Option<f64>,
+    /// 0 suppresses the band, 1 preserves it and larger values amplify it.
+    #[schemars(range(min = 0, max = 16))]
+    pub strength: f64,
+}
+
+impl ReliefBand {
+    fn valid(&self) -> bool {
+        (0.0..self.max_width_m).contains(&self.min_width_m)
+            && self.max_width_m <= 10000.
+            && (0.0..=10000.).contains(&self.min_height_m)
+            && self
+                .max_height_m
+                .is_none_or(|h| self.min_height_m < h && h <= 10000.)
+            && (0.0..=16.0).contains(&self.strength)
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.min_width_m < other.max_width_m
+            && other.min_width_m < self.max_width_m
+            && self.min_height_m < other.max_height_m.unwrap_or(f64::INFINITY)
+            && other.min_height_m < self.max_height_m.unwrap_or(f64::INFINITY)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
@@ -78,6 +122,10 @@ pub struct Params {
     /// Select normal_ts (Low MikkTSpace), normal_os (pair-local XYZ), or both alongside scalar maps.
     #[schemars(length(min = 1, max = 5))]
     pub maps: Vec<Map>,
+    /// Disjoint width and height ranges for normal_ts and normal_os only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub relief_bands: Vec<ReliefBand>,
     /// Unsigned linear PNG bits per channel for all selected maps. Defaults to 8.
     #[serde(default = "default_bit_depth")]
     pub bit_depth: u8,
@@ -129,6 +177,32 @@ pub fn portable(s: &str) -> bool {
             && base.as_bytes()[3].is_ascii_digit())
 }
 impl Params {
+    // Missing distances are meaningful only for LOD0. Check the raw
+    // fields before deserialization can supply either distance as zero.
+    pub(crate) fn require_projection(raw: &Value) -> Result<()> {
+        if raw["mode"] != "lod0" {
+            for key in ["front_m", "rear_m"] {
+                if raw.get(key).is_none() {
+                    return Err(
+                        invalid("INVALID_PARAMS", "Projection needs front_m and rear_m")
+                            .at(&format!("params.{key}")),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn adjusts_normals(&self) -> bool {
+        self.relief_bands.iter().any(|band| band.strength != 1.)
+    }
+
+    pub(crate) fn report_bands(&self, result: &mut Value) {
+        if !self.relief_bands.is_empty() {
+            result["relief_bands"] = json!(self.relief_bands);
+        }
+    }
+
     pub fn layouts(&self) -> Result<Vec<Layout>> {
         use Source::*;
         if !matches!(self.bit_depth, 8 | 16) {
@@ -138,6 +212,17 @@ impl Params {
             );
         }
         let selected: BTreeSet<_> = self.maps.iter().copied().collect();
+        if !self.relief_bands.is_empty()
+            && (self.relief_bands.len() > 16
+                || !(selected.contains(&Map::NormalTs) || selected.contains(&Map::NormalOs))
+                || self.relief_bands.iter().enumerate().any(|(i, b)| {
+                    !b.valid() || self.relief_bands[..i].iter().any(|a| b.overlaps(a))
+                }))
+        {
+            return Err(invalid("INVALID_RELIEF",
+                "Select a normal map and at most 16 disjoint width/height ranges with increasing nonnegative bounds in meters and strength 0..16")
+                .at("params.relief_bands"));
+        }
         let valid = |v: f32| v > 0. && v <= 10000.;
         if selected.len() != self.maps.len()
             || selected.is_empty()

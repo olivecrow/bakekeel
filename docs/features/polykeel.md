@@ -11,4 +11,6 @@ Keep the exported files in place. List every pair and preserve the original IDs,
 ]}
 ```
 
+In [LOD0 mode](self_bake.md) BakeKeel verifies the Low payloads only. Keep the handoff and selected UV proofs available for result checks.
+
 [All features](../usage.md)

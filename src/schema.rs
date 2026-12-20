@@ -22,7 +22,13 @@ pub fn describe(op: &str) -> Value {
             {"properties":{"front_m":{"exclusiveMinimum":0}}},
             {"properties":{"rear_m":{"exclusiveMinimum":0}}}
         ]}
+    },{
+        "if":{"required":["relief_bands"],"properties":{"relief_bands":{"minItems":1}}},
+        "then":{"properties":{"maps":{"contains":{"enum":["normal_ts","normal_os"]}}}}
     }]);
+    for key in ["max_width_m", "max_height_m"] {
+        req["$defs"]["ReliefBand"]["properties"][key]["exclusiveMinimum"] = json!(0);
+    }
     req["$defs"]["Layout"]["properties"]["channels"]["oneOf"] = json!([
         {"minItems":1,"maxItems":1},{"minItems":3,"maxItems":4}
     ]);
@@ -86,6 +92,8 @@ pub fn describe(op: &str) -> Value {
         properties["files_total"] = count.clone();
         properties["inputs_total"] = count.clone();
     }
+    properties["relief_bands"] =
+        json!({"type":"array", "minItems":1, "maxItems":16, "items":req["$defs"]["ReliefBand"]});
     properties["mode"] = json!({"enum":["high_to_low","lod0"]});
     properties["backend"] = json!({"enum":["cpu","gpu"]});
     properties["gpu_device"] = json!({"type":"string","minLength":1});

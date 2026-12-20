@@ -45,6 +45,7 @@ pub struct Hit {
     pub distance: f32,
     pub point: Vec3,
     pub normal: Vec3,
+    pub mapped: Vec3,
     pub group: usize,
     pub back: bool,
     patch: usize,
@@ -54,6 +55,7 @@ impl Hit {
         Self {
             point,
             normal,
+            mapped: normal,
             group: group as usize,
             distance: 0.,
             back: false,
@@ -264,15 +266,24 @@ impl<'a> Tree<'a> {
     pub fn trace(&self, origin: Vec3, dir: Vec3, min: f32, limit: f32, mode: Mode) -> Option<Hit> {
         self.intersection(origin, dir, min, limit, mode)
             .map(|(j, u, v, distance, back)| {
-                let f = &self.mesh.faces[self.tri[j].index];
-                let [a, b, c] = f.n;
+                let id = self.tri[j].index;
+                let f = &self.mesh.faces[id];
+                let interpolate =
+                    |[a, b, c]: [Vec3; 3]| (a + (b - a) * u + (c - a) * v).normalize();
+                let normal = interpolate(f.n);
+                let mapped = if matches!(mode, Mode::Primary) && !self.mesh.adjusted.is_empty() {
+                    interpolate(self.mesh.adjusted[id])
+                } else {
+                    normal
+                };
                 Hit {
                     point: origin + dir * distance,
                     distance,
                     back,
                     group: f.group as usize,
                     patch: j / PATCH,
-                    normal: (a + (b - a) * u + (c - a) * v).normalize(),
+                    normal,
+                    mapped,
                 }
             })
     }
@@ -305,10 +316,15 @@ impl Tree<'_> {
             f: t.f.to_array(),
         })
     }
-    pub(crate) fn gpu_normals(&self) -> impl Iterator<Item = [[f32; 3]; 3]> {
-        self.tri
-            .iter()
-            .map(|t| self.mesh.faces[t.index].n.map(|n| n.to_array()))
+    pub(crate) fn gpu_normals(&self, adjusted: bool) -> impl Iterator<Item = [[f32; 3]; 3]> {
+        self.tri.iter().map(move |t| {
+            let values = if adjusted {
+                self.mesh.adjusted[t.index]
+            } else {
+                self.mesh.faces[t.index].n
+            };
+            values.map(|n| n.to_array())
+        })
     }
     pub(crate) fn gpu_patches(&self) -> impl ExactSizeIterator<Item = crate::gpu::Patch> {
         self.patches.iter().map(|p| crate::gpu::Patch {

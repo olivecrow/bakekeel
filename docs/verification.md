@@ -14,6 +14,14 @@ Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1
 
 The [slab](../examples/job.json) covers 147,456 texels and 589,824 spatial samples. The CLI tests also cover single maps, packed channels, inversion, constants, mirrored seams, signed curvature, thickness, two sets and scene occlusion.
 
+## Development features
+
+Use `describe --json` to check for `self_bake` and `relief_bands`. Beta 2 predates both features.
+
+- [LOD0](features/self_bake.md) accepts a UV-mapped Low on its own. A six-chart 10 mm closed plate tests exit rays across seams, occlusion across two sets and both bit depths. An open sheet must fail thickness validation.
+- The [ribbed panel](features/relief_bands.md) has a 12.5 mm period and 1 mm peak-to-trough height. The center responds to a 0.9–1.1 mm selection across five width ranges and stays unchanged for 0.5–0.9 mm. Tests cover rotation, scale, resolution, split UVs, tangent Y, a broad curve under finer relief and independent normal outputs.
+- On the closed ribbed fixture, compare all three original scalar PNGs byte for byte with the adjusted job on the same backend. Check both modes, both sets and agreement of both normal directions with the CPU reference.
+
 ## CPU update
 
 See [time, accuracy and memory](performance.md) for CPU commit `ec6e916`. Both PNG depths passed channel packing, inversion, header checks and chart filtering across tile and band boundaries. Twelve additional cases matched legacy 8-bit pixels. Both depths produced identical pixels with one and twelve workers for each case. The new checker also accepts older results without a recorded bit depth.
