@@ -250,7 +250,10 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
                 "read":"describe --feature <name> --json"
             });
             if cfg!(bake_gpu) {
-                info["features"].as_array_mut().unwrap().push(json!("gpu"));
+                info["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend([json!("gpu"), json!("auto_relief")]);
                 info["platform"]["backends"] = json!(["cpu", "gpu"]);
                 let apis = if cfg!(bake_dxr) {
                     info["features"].as_array_mut().unwrap().push(json!("dxr"));

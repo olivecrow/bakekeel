@@ -1,5 +1,6 @@
 //! One owner drives a D3D11 immediate context. No window or software device.
 //! A batch can retain the device and shader without retaining job bindings.
+pub(super) mod relief;
 use super::{Block, Constants, capacity};
 use crate::{Failure, Result, fail};
 use bytemuck::Pod;
@@ -122,12 +123,24 @@ impl Compute {
         }
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&self) {
         // SAFETY: Exclusive access to the immediate context. Release the references
         // it holds to High, Low, directions, bins and all output buffers.
         unsafe {
             self.context.ClearState();
             self.context.Flush();
+        }
+    }
+
+    // ClearState drops context bindings, but a retained D3D11 device
+    // may keep free driver allocations. Trim only at phase boundaries.
+    pub fn trim(&self) {
+        if let Ok(dxgi) = self
+            .device
+            .cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>()
+        {
+            // SAFETY: This is the active device, after the last readback.
+            unsafe { dxgi.Trim() };
         }
     }
 

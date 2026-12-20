@@ -40,6 +40,6 @@ Filtering follows connected mesh edges on High or on [LOD0 itself](self_bake.md)
 
 Width is the period of surface detail. Height estimates the local peak-to-trough displacement in the selected width range. It measures the local energy of displacements perpendicular to the smoothed mesh and uses their slope to correct for width filtering, calibrated to a sinusoid. A constant High-to-Low offset adds no relief. A shading-only detail on flat geometry has no geometric height. Omit height limits to tune such detail by width. Edges, short ridges, sparse triangulation and mixed frequencies affect the estimate. Check representative areas before choosing tight thresholds.
 
-BakeKeel filters the source once per part on the CPU before rasterization on either backend. Only normal directions change. Both spaces use the same adjusted direction, normalized within the original hemisphere. In LOD0 mode tangent normals encode the change relative to the original Low. [Manifests](manifests.md) record the ranges and active filter time under `timings_ms.relief`.
+BakeKeel filters the source once per part before rasterization. CPU jobs use the CPU solver. GPU jobs with [automatic analysis](auto_relief.md) can use double-precision GPU compute for expensive pairs. Only normal directions change. Both spaces use the same adjusted direction, normalized within the original hemisphere. In LOD0 mode tangent normals encode the change relative to the original Low. [Manifests](manifests.md) record the ranges and active filter time under `timings_ms.relief`.
 
 [All features](../usage.md)

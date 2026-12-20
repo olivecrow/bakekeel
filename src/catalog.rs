@@ -63,6 +63,7 @@ const GUIDES: &[Guide] = &[
     guide!("normal_os"),
     guide!("normals"),
     guide!("relief_bands"),
+    guide!("auto_relief", cfg!(bake_gpu)),
     guide!("ao"),
     guide!("curvature"),
     guide!("thickness"),

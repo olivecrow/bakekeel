@@ -100,6 +100,7 @@ pub fn describe(op: &str) -> Value {
     properties["bit_depth"] = json!({"type":"integer","enum":[8,16]});
     properties["truncated"] = json!({"type":"boolean"});
     if op != "plan" {
+        properties["relief_analysis"] = json!(schema_for!(mesh::relief::Analysis));
         properties["gpu_api"] = json!({"enum":["d3d12_dxr","d3d11"],
             "description":"Actual GPU path. DXR traces AO only. Omitted for previews, CPU and legacy records."});
         properties["gpu_fallback"] = json!({"enum":["dxr_unavailable","dxr_init_failed","dxr_not_built"],
@@ -112,7 +113,8 @@ pub fn describe(op: &str) -> Value {
             "coverage_totals":["coverage_sets_total","coverage","truncated"],
             "coverage_sets_total":["coverage_totals"],
             "gpu_api":["gpu_device","backend"],
-            "gpu_fallback":["gpu_api"]
+            "gpu_fallback":["gpu_api"],
+            "relief_analysis":["relief_bands","backend","pairs"]
         });
         result["anyOf"]
             .as_array_mut()

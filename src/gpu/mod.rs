@@ -4,6 +4,7 @@ mod d3d;
 mod device;
 #[cfg(bake_dxr)]
 mod dxr;
+pub(crate) mod relief;
 
 use crate::{bvh::PATCH_SIZE, world::World, *};
 use bytemuck::{Pod, Zeroable};
@@ -160,6 +161,7 @@ impl Session {
     }
     pub fn finish(mut self) -> Compute {
         self.compute.clear();
+        self.compute.trim();
         self.compute
     }
     pub fn new(

@@ -7,14 +7,65 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
-pub(crate) fn prepare(scene: &mut Scene, params: &Params, cancel: &AtomicBool) -> Result<()> {
+#[cfg(bake_gpu)]
+mod accel;
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+enum Fallback {
+    Fp64Unavailable,
+    MemoryBudget,
+    GpuLimit,
+    GpuError,
+    Convergence,
+}
+
+/// A bounded record even for jobs with many independent sets. Fallbacks
+/// are a subset of the CPU count. An unadjusted job has no such record.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Analysis {
+    cpu_pairs: usize,
+    gpu_pairs: usize,
+    fallback_pairs: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_fallback: Option<Fallback>,
+}
+
+impl Analysis {
+    pub(crate) fn valid(&self, count: usize, params: &Params) -> bool {
+        params.adjusts_normals()
+            && self.cpu_pairs.checked_add(self.gpu_pairs) == Some(count)
+            && self.fallback_pairs <= self.cpu_pairs
+            && (self.fallback_pairs > 0) == self.first_fallback.is_some()
+            && (params.backend == crate::Backend::Gpu
+                || (self.gpu_pairs == 0 && self.fallback_pairs == 0))
+    }
+}
+
+pub(crate) fn prepare(
+    scene: &mut Scene,
+    params: &Params,
+    cancel: &AtomicBool,
+    #[cfg(bake_gpu)] cached: &mut Option<crate::gpu::Compute>,
+    #[cfg(bake_gpu)] timings: &mut std::collections::BTreeMap<String, f64>,
+) -> Result<Analysis> {
+    let mut report = Analysis::default();
+    #[cfg(bake_gpu)]
+    let mut auto = accel::Auto::new(scene, params, cached, timings);
     // One pair's workspace at a time, including when many sets share a job.
     for faces in scene.sets.values_mut() {
         for part in faces.chunk_by_mut(|a, b| a.0 == b.0) {
             cancelled(cancel)?;
             let source = &mut scene.sources[part[0].0];
-            let adjusted =
-                Surface::new(source, cancel)?.apply(source, &params.relief_bands, cancel)?;
+            #[cfg(bake_gpu)]
+            let adjusted = auto.filter(source, params, cancel, &mut report)?;
+            #[cfg(not(bake_gpu))]
+            let adjusted = {
+                report.cpu_pairs += 1;
+                Surface::new(source, cancel)?.apply(&params.relief_bands, cancel)?
+            };
             if params.mode == BakeMode::Lod0 {
                 // The direct sample uses the receiver's own barycentrics.
                 debug_assert_eq!(part.len(), adjusted.len());
@@ -26,7 +77,32 @@ pub(crate) fn prepare(scene: &mut Scene, params: &Params, cancel: &AtomicBool) -
             }
         }
     }
-    Ok(())
+    #[cfg(bake_gpu)]
+    if report.gpu_pairs + report.fallback_pairs > 0 {
+        drop(auto);
+        if let Some(device) = cached {
+            device.trim();
+        }
+    }
+    Ok(report)
+}
+
+fn active_bands(bands: &[ReliefBand]) -> Vec<&ReliefBand> {
+    let mut active: Vec<_> = bands.iter().filter(|b| b.strength != 1.).collect();
+    active.sort_by(|a, b| {
+        a.max_width_m
+            .total_cmp(&b.max_width_m)
+            .then(a.min_width_m.total_cmp(&b.min_width_m))
+            .then(a.min_height_m.total_cmp(&b.min_height_m))
+    });
+    active
+}
+
+fn same_width(a: &&ReliefBand, b: &&ReliefBand) -> bool {
+    a.min_width_m == b.min_width_m && a.max_width_m == b.max_width_m
+}
+fn measure_height(group: &[&ReliefBand]) -> bool {
+    group.len() > 1 || group[0].min_height_m > 0. || group[0].max_height_m.is_some()
 }
 
 struct Cell {
@@ -40,7 +116,10 @@ struct Cell {
 // reduction order, including when only a single Rayon worker is active.
 const BLOCK: usize = 8192;
 
-struct Surface {
+struct Surface<'a> {
+    mesh: &'a IndexedMesh,
+    #[cfg(bake_gpu)]
+    solver: Option<crate::gpu::relief::Solver<'a>>,
     block_size: usize,
     blocks: Vec<Vec<u32>>,
     cells: Vec<Cell>,
@@ -78,8 +157,8 @@ fn corners(mesh: &IndexedMesh, cancel: &AtomicBool) -> Result<Groups> {
     Ok(ids)
 }
 
-impl Surface {
-    fn new(mesh: &IndexedMesh, cancel: &AtomicBool) -> Result<Self> {
+impl<'a> Surface<'a> {
+    fn new(mesh: &'a IndexedMesh, cancel: &AtomicBool) -> Result<Self> {
         let mut groups = corners(mesh, cancel)?;
         let mut indices = vec![u32::MAX; groups.0.len()];
         let count = groups
@@ -92,6 +171,9 @@ impl Surface {
         // every iteration. Each joined corner group contributes one node.
         let block_size = if count < 3 * BLOCK { count } else { BLOCK };
         let mut surface = Self {
+            mesh,
+            #[cfg(bake_gpu)]
+            solver: None,
             block_size,
             blocks: Vec::with_capacity(count.div_ceil(block_size)),
             cells: Vec::with_capacity(mesh.faces.len()),
@@ -174,6 +256,10 @@ impl Surface {
     // staged bake instead of silently skipping the adjustment.
     fn solve(&self, t: f64, mut r: Vec<V>, cancel: &AtomicBool) -> Result<Vec<V>> {
         cancelled(cancel)?;
+        #[cfg(bake_gpu)]
+        if let Some(gpu) = &self.solver {
+            return gpu.solve(t, r, cancel);
+        }
         let inv: Vec<_> = self
             .mass
             .iter()
@@ -373,30 +459,17 @@ impl Surface {
             .collect())
     }
 
-    fn apply(
-        self,
-        mesh: &IndexedMesh,
-        bands: &[ReliefBand],
-        cancel: &AtomicBool,
-    ) -> Result<Vec<[Vec3; 3]>> {
+    fn apply(&self, bands: &[ReliefBand], cancel: &AtomicBool) -> Result<Vec<[Vec3; 3]>> {
+        let mesh = self.mesh;
         let mut delta = vec![V::ZERO; self.normal.len()];
-        let mut active: Vec<_> = bands.iter().filter(|b| b.strength != 1.).collect();
-        active.sort_by(|a, b| {
-            a.max_width_m
-                .total_cmp(&b.max_width_m)
-                .then(a.min_width_m.total_cmp(&b.min_width_m))
-                .then(a.min_height_m.total_cmp(&b.min_height_m))
-        });
-        for group in
-            active.chunk_by(|a, b| a.min_width_m == b.min_width_m && a.max_width_m == b.max_width_m)
-        {
+        let active = active_bands(bands);
+        for group in active.chunk_by(same_width) {
             let band = group[0];
-            let heights =
-                if group.len() > 1 || band.min_height_m > 0. || band.max_height_m.is_some() {
-                    Some(self.heights(band, cancel)?)
-                } else {
-                    None
-                };
+            let heights = if measure_height(group) {
+                Some(self.heights(band, cancel)?)
+            } else {
+                None
+            };
             let mut normals = self.detail(band.max_width_m, &self.normal, cancel)?;
             self.subtract_finer(band.min_width_m, &self.normal, &mut normals, cancel)?;
             for (i, n) in normals.into_iter().enumerate() {

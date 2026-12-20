@@ -6,7 +6,7 @@
 
 BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Bake [tangent and object normals](docs/features/normals.md) separately or together. Add ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set. The default is CPU. The Windows x64 beta offers [GPU acceleration](docs/features/gpu.md) with automatic DXR and Direct3D 11 selection.
 
-On `development`, [bake LOD0 alone](docs/features/self_bake.md) or [adjust normal strength by physical width and height](docs/features/relief_bands.md). Check `describe --json` for `self_bake` and `relief_bands`. These options are absent from the published beta 2.
+On `development`, [bake LOD0 alone](docs/features/self_bake.md) or [adjust normal strength by physical width and height](docs/features/relief_bands.md). Windows GPU jobs can [choose CPU or GPU analysis per pair](docs/features/auto_relief.md). Check `describe --json` for `self_bake`, `relief_bands` and `auto_relief`. These options are absent from the published beta 2.
 
 ## Get the Windows CLI from a terminal
 

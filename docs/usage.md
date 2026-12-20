@@ -42,6 +42,7 @@ The first command lists build capabilities. The second returns every feature ID,
 - [`cpu`](features/cpu.md) — Run on the default tiled CPU path and control the worker count.
 - [`gpu`](features/gpu.md) — Use GPU acceleration and identify the API chosen for the job on the default hardware adapter.
 - [`dxr`](features/dxr.md) — Accelerate GPU ambient occlusion with hardware ray queries when available.
+- [`auto_relief`](features/auto_relief.md) — Let BakeKeel choose CPU or GPU filtering for each source pair and inspect the actual choice.
 
 ### Three texture sets in one job
 

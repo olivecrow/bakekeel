@@ -37,6 +37,10 @@ fn relief_run(d: &TempDir, q: &mut Value, dir: &str, bands: Value) -> Value {
         v["result"]["relief_bands"],
         checked["result"]["relief_bands"]
     );
+    assert_eq!(
+        v["result"]["relief_analysis"],
+        checked["result"]["relief_analysis"]
+    );
     v["result"].clone()
 }
 fn normal_samples(bytes: &[u8]) -> Vec<[f64; 3]> {
@@ -627,5 +631,160 @@ fn two_height_lod0_example_runs_without_high() {
             read(&dir, &file("original", "normal_ts")),
             read(&dir, &file(adjusted, "normal_ts"))
         );
+    }
+}
+
+#[test]
+fn analysis_report_is_checked_and_old_bakes_remain_readable() {
+    let (d, _, mut q) = relief_setup(false);
+    q["params"]["relief_bands"] = json!([relief_band(1.8)]);
+    for op in ["plan", "check"] {
+        assert!(
+            local(&d, op, &q, 0)["result"]
+                .get("relief_analysis")
+                .is_none()
+        );
+    }
+    let inactive = relief_run(&d, &mut q, "unchanged", json!([relief_band(1.)]));
+    assert!(inactive.get("relief_analysis").is_none());
+    let result = relief_run(&d, &mut q, "active", json!([relief_band(1.8)]));
+    let report = json!({"cpu_pairs":1,"gpu_pairs":0,"fallback_pairs":0});
+    assert_eq!(result["relief_analysis"], report);
+    let mut check = verify("active");
+    assert_eq!(
+        local(&d, "check", &check, 0)["result"]["relief_analysis"],
+        report
+    );
+    let common = d.path().join("active/keel_result.json");
+    let mut wrapper: Value = serde_json::from_slice(&fs::read(&common).unwrap()).unwrap();
+    wrapper["result"]["relief_analysis"]["cpu_pairs"] = json!(0);
+    fs::write(&common, wrapper.to_string()).unwrap();
+    check["inputs"]["result"] = json!("active/keel_result.json");
+    assert_eq!(
+        local(&d, "check", &check, 3)["diagnostics"][0]["code"],
+        "INVALID_RESULT"
+    );
+    let path = d.path().join("active/bake_result.json");
+    let mut native: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(native["relief_analysis"], report);
+    for invalid in [
+        json!({"cpu_pairs":0,"gpu_pairs":1,"fallback_pairs":0}),
+        json!({"cpu_pairs":2,"gpu_pairs":0,"fallback_pairs":0}),
+        json!({"cpu_pairs":1,"gpu_pairs":0,"fallback_pairs":1}),
+        json!({"cpu_pairs":1,"gpu_pairs":0,"fallback_pairs":0,"first_fallback":"memory_budget"}),
+        json!({"cpu_pairs":1,"gpu_pairs":0,"fallback_pairs":1,"first_fallback":"gpu_error"}),
+        json!({"cpu_pairs":u64::MAX,"gpu_pairs":2,"fallback_pairs":0}),
+    ] {
+        native["relief_analysis"] = invalid;
+        fs::write(&path, native.to_string()).unwrap();
+        assert_eq!(
+            local(&d, "check", &verify("active"), 3)["diagnostics"][0]["code"],
+            "INVALID_RESULT"
+        );
+    }
+    native.as_object_mut().unwrap().remove("relief_analysis");
+    fs::write(path, native.to_string()).unwrap();
+    assert!(
+        local(&d, "check", &verify("active"), 0)["result"]
+            .get("relief_analysis")
+            .is_none()
+    );
+}
+
+#[cfg(bake_gpu)]
+fn dense_panel() -> String {
+    use std::fmt::Write;
+    let n = 192u32;
+    let mut text = String::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let u = i as f64 / n as f64;
+            let v = j as f64 / n as f64;
+            let phase = std::f64::consts::TAU * 8. * u;
+            let slope = 0.04 * std::f64::consts::TAU * phase.cos();
+            let scale = (1. + slope * slope).sqrt().recip();
+            writeln!(
+                text,
+                "v {} {} {}",
+                0.1 * u - 0.05,
+                0.0005 * phase.sin(),
+                0.05 - 0.1 * v
+            )
+            .unwrap();
+            writeln!(text, "vn {} {} 0", -slope * scale, scale).unwrap();
+            writeln!(text, "vt {} {}", 0.125 + 0.75 * u, 0.125 + 0.75 * v).unwrap();
+        }
+    }
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * (n + 1) + i + 1;
+            let (b, c, d) = (a + 1, a + n + 2, a + n + 1);
+            for [x, y, z] in [[a, b, c], [a, c, d]] {
+                writeln!(text, "f {x}/{x}/{x} {y}/{y}/{y} {z}/{z}/{z}").unwrap();
+            }
+        }
+    }
+    text
+}
+
+#[cfg(bake_gpu)]
+#[test]
+#[ignore = "requires hardware GPU with FP64 support and enough free memory"]
+fn automatic_relief_mixes_pairs_in_projection_and_lod0() {
+    for direct in [false, true] {
+        let (d, mut a, mut q) = relief_setup(direct);
+        fs::write(d.path().join("dense.obj"), dense_panel()).unwrap();
+        let mut dense = a["pairs"][0].clone();
+        dense[if direct { "low" } else { "high" }] = json!("dense.obj");
+        dense["id"] = json!("dense");
+        dense["set"] = json!("panel");
+        dense["transform"] = json!([[1, 0, 0, 0.2], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]);
+        a["pairs"].as_array_mut().unwrap().push(dense);
+        asset(&d, &a);
+        q["params"]["resolution_px"] = json!([128, 128]);
+        q["params"]["ao_rays"] = json!(4);
+        basic(&mut q, json!(["normal_ts", "normal_os", "ao", "curvature"]));
+        let bands = json!([relief_band(1.8)]);
+        let cpu = relief_run(&d, &mut q, "cpu", bands.clone());
+        assert_eq!(cpu["relief_analysis"]["cpu_pairs"], 2);
+        q["params"]["backend"] = json!("gpu");
+        let original = relief_run(&d, &mut q, "original", json!([]));
+        assert!(original.get("relief_analysis").is_none());
+        for dir in ["gpu", "normals"] {
+            if dir == "normals" {
+                basic(&mut q, json!(["normal_ts", "normal_os"]));
+            }
+            let result = relief_run(&d, &mut q, dir, bands.clone());
+            assert_eq!(
+                result["relief_analysis"],
+                json!({"cpu_pairs":1,"gpu_pairs":1,"fallback_pairs":0})
+            );
+            if dir == "normals" {
+                assert_eq!(result["gpu_api"], "d3d11");
+            }
+            eprintln!(
+                "mixed LOD0={direct}, {}: {}",
+                result["gpu_api"], result["relief_analysis"]
+            );
+            for map in ["normal_ts", "normal_os"] {
+                let file = |folder: &str| read(&d, &format!("{folder}/panel/{map}.png"));
+                let baked = file(dir);
+                assert_ne!(baked, file("original"));
+                let reference = normal_samples(&file("cpu"));
+                let error = normal_samples(&baked)
+                    .iter()
+                    .flatten()
+                    .zip(reference.iter().flatten())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0., f64::max);
+                assert!(error < 0.0002, "{dir} {map} error {error}");
+            }
+        }
+        for set in ["panel", "metal"] {
+            for map in ["ao", "curvature"] {
+                let file = |folder: &str| read(&d, &format!("{folder}/{set}/{map}.png"));
+                assert_eq!(file("original"), file("gpu"));
+            }
+        }
     }
 }

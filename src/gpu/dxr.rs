@@ -1,6 +1,7 @@
 //! Inline DXR 1.1 AO queries. Primary projections, curvature and thickness
 //! use the same paired hierarchy as D3D11. One BLAS and one TLAS cover all
 //! High meshes for the lifetime of a single job, across all texture sets.
+pub(super) mod relief;
 use super::{Block, Constants, Triangle, capacity};
 use crate::{Failure, Result, cancelled, fail};
 use bytemuck::Pod;
@@ -125,6 +126,7 @@ struct Hardware {
 }
 pub(crate) struct Compute {
     pub(super) name: String,
+    adapter: IDXGIAdapter1,
     hw: Mutex<Hardware>,
 }
 type Res = ID3D12Resource;
@@ -195,6 +197,14 @@ impl Drop for Mapping<'_> {
     }
 }
 
+fn write_upload(upload: &Res, bytes: &[u8]) -> Result<()> {
+    let mapped = Mapping::new(upload, bytes.len(), true)?;
+    // SAFETY: A separate allocation mapped for this byte range. Any
+    // preceding use by the GPU was fenced before this call.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.data, bytes.len()) };
+    Ok(())
+}
+
 impl Hardware {
     fn buffer(
         &self,
@@ -254,11 +264,7 @@ impl Hardware {
     }
     fn stage(&self, bytes: &[u8]) -> Result<Res> {
         let upload = self.upload(bytes.len())?;
-        {
-            let mapped = Mapping::new(&upload, bytes.len(), true)?;
-            // SAFETY: Separate allocation mapped for exactly this byte range.
-            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), mapped.data, bytes.len()) };
-        }
+        write_upload(&upload, bytes)?;
         Ok(upload)
     }
     fn finish(&mut self) -> Result<()> {
@@ -303,22 +309,36 @@ impl Hardware {
         }
         Ok(())
     }
-    fn copy_to_local(&mut self, b: &[u8]) -> Result<Res> {
-        let upload = self.stage(b)?;
+    fn copy_to_local(&mut self, bytes: &[u8]) -> Result<Res> {
+        let upload = self.upload(bytes.len())?;
+        self.copy_via(&upload, bytes)
+    }
+
+    fn copy_via(&mut self, upload: &Res, bytes: &[u8]) -> Result<Res> {
         let local = self.buffer(
-            b.len() as u64,
+            bytes.len() as u64,
             D3D12_HEAP_TYPE_DEFAULT,
             D3D12_RESOURCE_STATE_COPY_DEST,
         )?;
-        // SAFETY: Both buffers span b and remain alive through finish().
-        unsafe {
-            self.cmd
-                .CopyBufferRegion(&local, 0, &upload, 0, b.len() as u64)
-        };
-        transition(&self.cmd, &local, D3D12_RESOURCE_STATE_COPY_DEST, SHADER);
-        self.finish()?;
+        // SAFETY: This device created both buffers. Each part fits the
+        // upload and a disjoint destination range. Fence before reusing.
+        let capacity = unsafe { upload.GetDesc() }.Width as usize;
+        let mut offset = 0;
+        for part in bytes.chunks(capacity) {
+            write_upload(upload, part)?;
+            unsafe {
+                self.cmd
+                    .CopyBufferRegion(&local, offset, upload, 0, part.len() as u64)
+            };
+            offset += part.len() as u64;
+            if offset == bytes.len() as u64 {
+                transition(&self.cmd, &local, D3D12_RESOURCE_STATE_COPY_DEST, SHADER);
+            }
+            self.finish()?;
+        }
         Ok(local)
     }
+
     fn make_bvh(
         &mut self,
         input: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
@@ -444,6 +464,28 @@ impl Hardware {
     }
 }
 
+fn pipeline(
+    device: &ID3D12Device5,
+    root: &ID3D12RootSignature,
+    shader: &[u8],
+) -> Result<ID3D12PipelineState> {
+    // SAFETY: The embedded shader and its root remain live during the
+    // synchronous call. Drop the temporary COM reference exactly once.
+    unsafe {
+        let mut p = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: MD::new(Some(root.clone())),
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: shader.as_ptr().cast(),
+                BytecodeLength: shader.len(),
+            },
+            ..Default::default()
+        };
+        let pipe = device.CreateComputePipelineState::<ID3D12PipelineState>(&p);
+        MD::drop(&mut p.pRootSignature);
+        pipe.map_err(runtime)
+    }
+}
+
 impl Compute {
     pub fn new() -> Result<Self> {
         let module = Runtime::load()?;
@@ -468,17 +510,7 @@ impl Compute {
             let shader = include_bytes!(concat!(env!("OUT_DIR"), "/bake.dxil"));
             let root: ID3D12RootSignature =
                 device.CreateRootSignature(0, shader).map_err(runtime)?;
-            let mut p = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                pRootSignature: MD::new(Some(root.clone())),
-                CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: shader.as_ptr().cast(),
-                    BytecodeLength: shader.len(),
-                },
-                ..Default::default()
-            };
-            let pipe = device.CreateComputePipelineState::<ID3D12PipelineState>(&p);
-            MD::drop(&mut p.pRootSignature);
-            let pipe = pipe.map_err(runtime)?;
+            let pipe = pipeline(&device, &root, shader)?;
             let ty = D3D12_COMMAND_LIST_TYPE_DIRECT;
             let allocator: ID3D12CommandAllocator =
                 device.CreateCommandAllocator(ty).map_err(runtime)?;
@@ -496,6 +528,7 @@ impl Compute {
                 .map_err(runtime)?;
             Ok(Self {
                 name,
+                adapter,
                 hw: Mutex::new(Hardware {
                     device,
                     allocator,

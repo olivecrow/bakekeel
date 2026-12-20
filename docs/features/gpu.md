@@ -14,6 +14,8 @@ A Windows GPU run uses the default hardware adapter. Jobs with AO try Direct3D 1
 | `gpu_api` | `d3d12_dxr` for hardware AO queries or `d3d11` for compute tracing. |
 | `gpu_fallback` | Present only when AO used D3D11. `dxr_unavailable` means the runtime, device or required features were unavailable. `dxr_init_failed` identifies a setup error. `dxr_not_built` means this binary has no DXR shader. |
 
+With `auto_relief`, [normal adjustments](auto_relief.md) select CPU or GPU per source. This does not change the bake API.
+
 Earlier GPU records omit the API and fallback fields. A missing backend in old records means CPU. CPU-only builds can verify either result format. If hardware tracing cannot start or fails during a bake, inspect `GPU_UNAVAILABLE`, `GPU_LIMIT` or `GPU_ERROR` and exit 1. GPU runs never switch to CPU or retry a partial bake. Use `"cpu"` explicitly for a CPU reference.
 
 Try the [three-set job](texture_sets.md), [DXR selection](dxr.md) or [Windows build options](windows_build.md). See [Direct3D 11 measurements](../gpu.md) for the fallback path.

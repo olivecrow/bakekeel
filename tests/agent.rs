@@ -308,7 +308,7 @@ fn feature_catalog_matches_build_and_packaged_guides() {
         let name = entry["name"].as_str().unwrap();
         assert!(names.insert(name), "duplicate feature {name}");
         let included = match name {
-            "gpu" | "dxr" => desc["features"]
+            "gpu" | "dxr" | "auto_relief" => desc["features"]
                 .as_array()
                 .unwrap()
                 .contains(&entry["name"]),

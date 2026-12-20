@@ -9,6 +9,6 @@ When more than two sets have been evaluated, the `run` and result `check` replie
 
 Use [check](check.md) before import.
 
-Both manifests report the bake mode and any configured [relief bands](relief_bands.md). A legacy result without these settings uses High to Low and unchanged normals. The wrapper must agree with the native settings.
+Both manifests report the bake mode and any configured [relief bands](relief_bands.md). A legacy result without these settings uses High to Low and unchanged normals. For active bands see [analysis counts and CPU retries](auto_relief.md#read-the-decision) in `relief_analysis`. The wrapper and native record must agree.
 
 [All features](../usage.md)

@@ -149,12 +149,17 @@ struct Manifest {
     gpu_api: Option<GpuApi>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_fallback: Option<DxrFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relief_analysis: Option<mesh::relief::Analysis>,
     coverage: BTreeMap<String, Coverage>,
     outputs: Vec<FileRecord>,
     timings_ms: BTreeMap<String, f64>,
 }
 impl Manifest {
-    fn gpu_report(&self, result: &mut Value) {
+    fn execution_report(&self, result: &mut Value) {
+        if let Some(analysis) = &self.relief_analysis {
+            result["relief_analysis"] = json!(analysis);
+        }
         if let Some(name) = &self.gpu_device {
             result["gpu_device"] = json!(name);
         }
@@ -411,6 +416,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             || report["gpu_device"] != json!(m.gpu_device)
             || report["gpu_api"] != json!(m.gpu_api)
             || report["gpu_fallback"] != json!(m.gpu_fallback)
+            || report["relief_analysis"] != json!(m.relief_analysis)
             || report["coverage"] != json!(m.coverage)
         {
             return Err(bad());
@@ -420,6 +426,9 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         || m.tool != "bakekeel"
         || m.request_id.is_empty()
         || !m.valid_gpu()
+        || m.relief_analysis.as_ref().is_some_and(|a| {
+            !a.valid(m.pair_ids.len(), &m.params) || !m.timings_ms.contains_key("relief")
+        })
         || m.asset.is_absolute()
         || m.timings_ms.is_empty()
         || m.timings_ms.values().any(|t| *t < 0.)
@@ -473,7 +482,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
     }
     let mut result = json!({"mode":m.params.mode,"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
     m.params.report_bands(&mut result);
-    m.gpu_report(&mut result);
+    m.execution_report(&mut result);
     Ok(coverage_reply(result, &m.coverage))
 }
 fn relative(inputs: &BTreeMap<PathBuf, String>, root: &Path) -> Result<BTreeMap<PathBuf, String>> {
@@ -528,14 +537,39 @@ fn publish(
         gpu_device: None,
         gpu_api: None,
         gpu_fallback: None,
+        relief_analysis: None,
         coverage: BTreeMap::new(),
         outputs: vec![],
         timings_ms: BTreeMap::new(),
     };
+    #[cfg(bake_gpu)]
+    let mut baker = run.baker;
+    #[cfg(bake_gpu)]
+    let ao = params.maps.contains(&Map::Ao);
+    #[cfg(bake_gpu)]
+    let mut cached = if params.backend == Backend::Gpu {
+        baker
+            .as_mut()
+            .and_then(|b| b.device.take())
+            .filter(|d| d.supports(ao))
+    } else {
+        None
+    };
     if params.adjusts_normals() {
         let t = Instant::now();
-        mesh::relief::prepare(scene, params, cancel)?;
-        m.timings_ms.insert("relief".into(), ms(t));
+        m.relief_analysis = Some(mesh::relief::prepare(
+            scene,
+            params,
+            cancel,
+            #[cfg(bake_gpu)]
+            &mut cached,
+            #[cfg(bake_gpu)]
+            &mut m.timings_ms,
+        )?);
+        // Account for device startup separately even when the filter was
+        // the first consumer of the shared bake device.
+        let init = m.timings_ms.get("gpu_init").copied().unwrap_or_default();
+        m.timings_ms.insert("relief".into(), (ms(t) - init).max(0.));
     }
     // LOD0 normals are direct raster samples. No rays or acceleration
     // structures are needed when all requested maps are normals.
@@ -556,15 +590,8 @@ fn publish(
         )
     };
     #[cfg(bake_gpu)]
-    let mut baker = run.baker;
-    #[cfg(bake_gpu)]
     let tracer = if params.backend == Backend::Gpu {
-        // On a cold call the device can start alongside the CPU hierarchy build.
-        let ao = params.maps.contains(&Map::Ao);
-        let cached = baker
-            .as_mut()
-            .and_then(|b| b.device.take())
-            .filter(|d| d.supports(ao));
+        // If analysis did not open a device, overlap startup and hierarchy construction.
         let (trees, compute) = if let Some(device) = cached {
             (build(), device)
         } else {
@@ -643,7 +670,7 @@ fn publish(
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
     let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
     m.params.report_bands(&mut result);
-    m.gpu_report(&mut result);
+    m.execution_report(&mut result);
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
     write_record(dir, BAKE_MANIFEST, &bytes)?;

@@ -23,7 +23,7 @@ tempfile = "3"
 [features]
 default = ["dxr"]
 dxr = ["gpu", "windows/Win32_Graphics_Direct3D12", "windows/Win32_System_LibraryLoader"]
-gpu = ["dep:windows", "dep:bytemuck"]
+gpu = ["dep:windows", "dep:bytemuck", "glam/bytemuck"]
 
 # Keep native Windows hashing. Other targets can build the CPU CLI without
 # a separate C cross-compiler for the optional SIMD implementation.
