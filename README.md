@@ -2,7 +2,7 @@
 
 **Windows x86-64 · JSON CLI and Rust library · MIT**
 
-[Agent quick start](AGENT.md) · [All features](docs/usage.md) · [PolyKeel example](docs/polykeel.md) · [Verification](docs/verification.md)
+[Agent quick start](AGENT.md) · [All features](docs/usage.md) · [PolyKeel example](docs/polykeel.md) · [Verification](docs/verification.md) · [Benchmarks](#benchmarks)
 
 BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Bake [tangent and object normals](docs/features/normals.md) separately or together. Add ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set. The default is CPU. The Windows x64 beta offers [GPU acceleration](docs/features/gpu.md) with automatic DXR and Direct3D 11 selection.
 
@@ -93,6 +93,16 @@ Use the [feature index](docs/usage.md) or query the executable offline. These co
 For [tangent and object normals](examples/job-normals.json), run `.\bakekeel.exe run --request examples/job-normals.json --json`. Keep only `normal_ts` or `normal_os` in `params.maps` for a single map.
 
 Try [three 16-bit texture sets](examples/job-gpu-sets.json) with `.\bakekeel.exe run --request examples/job-gpu-sets.json --json`. A GPU job with AO prefers DXR. It switches to Direct3D 11 if DXR is unavailable. Check `result.gpu_api` for the selected path. Small one-shot jobs can finish sooner on the CPU.
+
+## Benchmarks
+
+On a **4096 × 4096 relief tile**, BakeKeel wrote tangent normals and AO in **666 ms** with a reused GPU device, **779 ms** with a new device and **3,055 ms** on CPU. Substance 3D Painter took **5,044 ms** and TextureCraft took **17,446 ms**. Each panel has its own scale.
+
+![Median times for 512, 1024, 2048 and 4096 px tiles. BakeKeel CPU and reused GPU finished ahead of both other tools at all four sizes.](docs/benchmarks.svg)
+
+[Full comparison and error measurements](docs/comparison.md) · Five rounds per size, Windows x64, Ryzen 5 5600X and RTX 3070. The archived comparison used BakeKeel Direct3D 11, TextureCraft 0.7.3 and Substance 3D Painter 7.4.3. Timing starts with inputs ready and ends after both 8-bit PNG writes. Each tool used its own export path.
+
+At 512² a new GPU device beat TextureCraft in only two of five paired runs. The combined normal and AO accuracy target was unmet. [Later DXR measurements](docs/dxr.md#full-4k-jobs) use different jobs.
 
 ## Input limits
 
