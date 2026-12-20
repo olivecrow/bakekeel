@@ -43,6 +43,7 @@ const GUIDES: &[Guide] = &[
     guide!("check"),
     guide!("dry_run"),
     guide!("full_bake"),
+    guide!("self_bake"),
     guide!("file_jobs"),
     guide!("stdin"),
     guide!("triangulated_obj"),

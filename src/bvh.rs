@@ -49,6 +49,19 @@ pub struct Hit {
     pub back: bool,
     patch: usize,
 }
+impl Hit {
+    pub fn on_surface(point: Vec3, normal: Vec3, group: u32) -> Self {
+        Self {
+            point,
+            normal,
+            group: group as usize,
+            distance: 0.,
+            back: false,
+            patch: usize::MAX,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Mode {
     Primary,

@@ -13,7 +13,7 @@ struct Patch { float3 lo; float3 hi; float sine; };
 struct Low {
     Triple p, n, tangent, cage;
     float handedness;
-    uint root, objectIndex, hasCage;
+    uint root, objectIndex, flags, component;
     float2 origin, du, dv;
     uint4 bounds;
 };
@@ -188,7 +188,7 @@ float occlusion(float3 pos, float3 normal, uint id, uint sampleId, uint rotation
     Node root = nodes[0];
     float bound = root.sine;
     if (numClusters==0) {
-        if (patchSize!=0) {
+        if (patchSize!=0 && id!=NONE) {
             Patch p = patches[id/patchSize];
             if (all(pos>=p.lo) && all(pos<=p.hi)) bound = p.sine;
         }
@@ -238,26 +238,38 @@ float curvatureAt(uint root, float3 pos, float3 n) {
 void shade(inout Output pixel, Low f, float2 uv, uint sampleId, uint rotation) {
     float3 pos = interpolate3(f.p,uv);
     float3 n = unitVector(interpolate3(f.n,uv));
-    float3 o = pos + n*front;
-    float3 d = -n;
-    float limit = front+rear;
-    if (f.hasCage!=0) {
-        o = interpolate3(f.cage,uv);
-        float3 ray = pos-o;
-        d = unitVector(ray);
-        limit = magnitude(ray)+rear;
+    // Take the exact surface point even when another sheet is close.
+    bool selfBake = (f.flags & 2u)!=0;
+    float3 normal = n;
+    float3 p = pos;
+    uint triangleId = NONE;
+    uint component = f.component;
+    if (!selfBake) {
+        float3 o = pos + n*front;
+        float3 d = -n;
+        float limit = front+rear;
+        if ((f.flags & 1u)!=0) {
+            o = interpolate3(f.cage,uv);
+            float3 ray = pos-o;
+            d = unitVector(ray);
+            limit = magnitude(ray)+rear;
+        }
+        Hit h = trace(f.root,o,d,0,limit,PRIMARY,0);
+        // Four byte-sized counters cannot overflow with at most 64 samples.
+        if (h.id==NONE) {
+            if (h.back!=0) pixel.errors += 0x10000u;
+            else if (scene(o,d,0,limit,f.root).id!=NONE) pixel.errors += 0x100u;
+            else pixel.errors += 1;
+            return;
+        }
+        normal = unitVector(interpolate3(shading[h.id],h.uv));
+        p = o+d*h.t;
+        triangleId = h.id;
+        component = triangles[h.id].group;
     }
-    Hit h = trace(f.root,o,d,0,limit,PRIMARY,0);
-    // Four byte-sized counters cannot overflow with at most 64 samples.
-    if (h.id==NONE) {
-        if (h.back!=0) pixel.errors += 0x10000u;
-        else if (scene(o,d,0,limit,f.root).id!=NONE) pixel.errors += 0x100u;
-        else pixel.errors += 1;
-        return;
-    }
-    float3 normal = unitVector(interpolate3(shading[h.id],h.uv));
-    float3 p = o+d*h.t;
-    if ((planes & TANGENT)!=0) {
+    if ((planes & TANGENT)!=0 && selfBake) {
+        pixel.normalTS += float3(0,0,1);
+    } else if ((planes & TANGENT)!=0) {
         float3 t = interpolate3(f.tangent,uv);
         t = unitVector(t-n*scalar(t,n));
         float3 b = wedge(n,t)*f.handedness;
@@ -271,10 +283,10 @@ void shade(inout Output pixel, Low f, float2 uv, uint sampleId, uint rotation) {
         }
         pixel.normalOS += local;
     }
-    if (rays!=0) pixel.ao += occlusion(p,normal,h.id,sampleId,rotation);
+    if (rays!=0) pixel.ao += occlusion(p,normal,triangleId,sampleId,rotation);
     if (radius>0) pixel.curvature += curvatureAt(f.root,p,normal);
     if (thicknessRange>0) {
-        Hit back = trace(f.root,p,-normal,0,3.402823466e38,EXIT_RAY,triangles[h.id].group);
+        Hit back = trace(f.root,p,-normal,0,3.402823466e38,EXIT_RAY,component);
         if (back.id==NONE) pixel.errors += 0x1000000u;
         else pixel.thickness += min(1.0,divide(back.t,thicknessRange));
     }

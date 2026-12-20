@@ -397,6 +397,11 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
                 .map_or(m.params.backend != Backend::Cpu, |v| {
                     *v != json!(m.params.backend)
                 })
+            || report
+                .get("mode")
+                .map_or(m.params.mode != BakeMode::HighToLow, |v| {
+                    *v != json!(m.params.mode)
+                })
             || report["gpu_device"] != json!(m.gpu_device)
             || report["gpu_api"] != json!(m.gpu_api)
             || report["gpu_fallback"] != json!(m.gpu_fallback)
@@ -460,7 +465,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             verify_png(base, f, &m.params, false, cancel)?;
         }
     }
-    let mut result = json!({"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
+    let mut result = json!({"mode":m.params.mode,"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
     m.gpu_report(&mut result);
     Ok(coverage_reply(result, &m.coverage))
 }
@@ -520,12 +525,22 @@ fn publish(
         outputs: vec![],
         timings_ms: BTreeMap::new(),
     };
+    // LOD0 normals are direct raster samples. No rays or acceleration
+    // structures are needed when all requested maps are normals.
+    if params.mode == BakeMode::Lod0
+        && params
+            .maps
+            .iter()
+            .all(|m| matches!(m, Map::NormalTs | Map::NormalOs))
+    {
+        scene.sources.clear();
+    }
     let build = || {
         world::World::new(
-            &scene.high,
+            &scene.sources,
             params
                 .ao_distance_m
-                .filter(|_| params.maps.contains(&Map::Ao)),
+                .filter(|_| params.mode != BakeMode::Lod0 && params.maps.contains(&Map::Ao)),
         )
     };
     #[cfg(bake_gpu)]
@@ -557,7 +572,7 @@ fn publish(
         // The device now owns the packed hierarchy. Release its host copies
         // before allocating the full texture or any staging buffers.
         drop(trees);
-        drop(std::mem::take(&mut scene.high));
+        drop(std::mem::take(&mut scene.sources));
         render::Tracer::Gpu(session)
     } else {
         render::Tracer::Cpu(build())
@@ -605,7 +620,7 @@ fn publish(
     }
     #[cfg(not(bake_gpu))]
     drop(tracer);
-    drop(std::mem::take(&mut scene.high));
+    drop(std::mem::take(&mut scene.sources));
     let files_ms = ms(start);
     m.timings_ms.insert("through_files".into(), files_ms);
     verify_inputs(&scene.inputs, cancel)?;
@@ -614,7 +629,7 @@ fn publish(
     }
     m.timings_ms.insert("verified".into(), ms(start));
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
-    let mut result = json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
+    let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
     m.gpu_report(&mut result);
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
@@ -671,6 +686,11 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         )?;
     }
     let mut scene = mesh::load(&asset, &params, cancel)?;
+    let high_triangles = if params.mode == BakeMode::Lod0 {
+        0
+    } else {
+        scene.sources.iter().map(|m| m.faces.len()).sum::<usize>()
+    };
     cancelled(cancel)?;
     if writing {
         return publish(
@@ -685,8 +705,8 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
     }
     if op == "check" {
         return Ok((
-            json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
-            "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
+            json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
+            "high_triangles":high_triangles,
             "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()}),
             vec![],
         ));
@@ -704,8 +724,8 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         .take(16)
         .collect();
     let input_base = base.canonicalize().map_err(io)?;
-    let mut data = json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
-        "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
+    let mut data = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
+        "high_triangles":high_triangles,
         "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>(),
         "inputs":scene.inputs.keys().filter_map(|p|pathdiff::diff_paths(p,&input_base)).take(16).collect::<Vec<_>>(),"blockers":[]});
     if scene.inputs.len() > 16 {

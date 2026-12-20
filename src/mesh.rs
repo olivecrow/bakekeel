@@ -9,7 +9,9 @@ pub struct Face {
     pub uv: [Vec2; 3],
     pub tangent: [Vec4; 3],
     pub cage: Option<[Vec3; 3]>,
-    pub group: usize,
+    // UV chart and closed shell are independent. An exit can cross a UV seam.
+    pub group: u32,
+    pub component: u32,
 }
 // MikkTSpace writes into the final Low faces in place.
 pub struct Mesh<'a> {
@@ -241,7 +243,7 @@ fn group(mesh: &mut IndexedMesh, low: bool, closed: bool) -> Result<()> {
     if closed && edges.values().any(|v| !v.2) {
         return Err(reject(
             "OPEN_SHELL",
-            "Thickness requires closed High geometry",
+            "Thickness requires closed source geometry",
         ));
     }
     drop(edges);
@@ -327,7 +329,7 @@ fn audit(faces: &[(usize, Face)], params: &Params) -> Result<()> {
 pub struct Scene {
     pub inputs: BTreeMap<PathBuf, String>,
     pub ids: Vec<String>,
-    pub high: Vec<IndexedMesh>,
+    pub sources: Vec<IndexedMesh>,
     // One matrix per pair only for normal_os. A shared atlas can contain
     // multiple independent object frames.
     pub normal_to_object: Vec<Mat3>,
@@ -340,7 +342,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         .ok_or_else(|| invalid("INPUT_PATH", "Expected an asset file"))?;
     let bytes = fs::read(&asset).map_err(input_error)?;
     let mut inputs = BTreeMap::from([(asset.clone(), sha(&bytes))]);
-    let a = provider::parse(root, &bytes, &mut inputs)?;
+    let a = provider::parse(root, &bytes, &mut inputs, params.mode)?;
     if a.schema_version != 1
         || a.unit != "m"
         || a.handedness != "RH"
@@ -356,7 +358,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
     let mut scene = Scene {
         inputs,
         ids: vec![],
-        high: vec![],
+        sources: vec![],
         normal_to_object: vec![],
         sets: BTreeMap::new(),
     };
@@ -437,7 +439,30 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             }
             Ok(obj)
         };
-        let mut high = read(&p.high, "high", &p.high_sha256)?;
+        match params.mode {
+            BakeMode::HighToLow if p.high.is_none() => {
+                return Err(
+                    invalid("MISSING_HIGH", "Supply High or request mode lod0").at("pairs.high")
+                );
+            }
+            BakeMode::Lod0
+                if p.high.is_some()
+                    || p.high_sha256.is_some()
+                    || p.cage.is_some()
+                    || p.cage_sha256.is_some() =>
+            {
+                return Err(
+                    invalid("LOD0_INPUT", "LOD0 accepts Low only, without High or cage")
+                        .at("pairs"),
+                );
+            }
+            _ => {}
+        }
+        let mut high = p
+            .high
+            .as_ref()
+            .map(|name| read(name, "high", &p.high_sha256))
+            .transpose()?;
         let mut low = read(&p.low, "low", &p.low_sha256)?;
         let mut cage = p
             .cage
@@ -445,7 +470,9 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             .map(|name| read(name, "cage", &p.cage_sha256))
             .transpose()?;
         if m.determinant() < 0. {
-            high.reverse();
+            if let Some(h) = &mut high {
+                h.reverse()
+            }
             low.reverse();
             if let Some(c) = &mut cage {
                 c.reverse();
@@ -471,33 +498,43 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             }
         }
         group(&mut low, true, false)?;
-        group(&mut high, false, params.maps.contains(&Map::Thickness))?;
-        let (lo, hi) = low.bounds();
-        let (a, b) = high.bounds();
-        if (a - hi).max_element() > reach || (lo - b).max_element() > reach {
-            return Err(reject("BOUNDS", "High outside projection bounds"));
+        if let Some(h) = &high {
+            let (lo, hi) = low.bounds();
+            let (a, b) = h.bounds();
+            if (a - hi).max_element() > reach || (lo - b).max_element() > reach {
+                return Err(reject("BOUNDS", "High outside projection bounds"));
+            }
         }
         if params.maps.contains(&Map::NormalOs) {
             // Loading applies M^-T to normals. Undo that with M^T, omitting translation.
             scene.normal_to_object.push(Mat3::from_mat4(m).transpose());
         }
         scene.ids.push(p.id.clone());
-        scene
-            .sets
-            .entry(p.set.clone())
-            .or_default()
-            .extend(low.faces.iter().enumerate().map(|(j, f)| {
-                let face = Face {
-                    p: low.points(f),
-                    n: f.n,
-                    uv: low.uvs[j],
-                    group: f.group as usize,
-                    cage: cage.as_ref().map(|c| c.points(&c.faces[j])),
-                    tangent: [Vec4::ZERO; 3],
-                };
-                (i, face)
-            }));
-        scene.high.push(high);
+        let faces = scene.sets.entry(p.set.clone()).or_default();
+        let start = faces.len();
+        faces.extend(low.faces.iter().enumerate().map(|(j, f)| {
+            let face = Face {
+                p: low.points(f),
+                n: f.n,
+                uv: low.uvs[j],
+                group: f.group,
+                component: 0,
+                cage: cage.as_ref().map(|c| c.points(&c.faces[j])),
+                tangent: [Vec4::ZERO; 3],
+            };
+            (i, face)
+        }));
+        // The raster has its UV charts. Move the indexed LOD0 directly into
+        // the source hierarchy, with shell connectivity independent of UVs.
+        let mut source = high.unwrap_or(low);
+        source.uvs = Vec::new();
+        group(&mut source, false, params.maps.contains(&Map::Thickness))?;
+        if params.mode == BakeMode::Lod0 {
+            for ((_, face), tri) in faces[start..].iter_mut().zip(&source.faces) {
+                face.component = tri.group;
+            }
+        }
+        scene.sources.push(source);
     }
     for faces in scene.sets.values() {
         audit(faces, params)?

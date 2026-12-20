@@ -1,0 +1,18 @@
+{
+  "interface_version": 1,
+  "request_id": "lod0",
+  "inputs": {"asset": "lod0.json"},
+  "output_dir": "out/lod0",
+  "params": {
+    "mode": "lod0",
+    "maps": ["normal_ts", "normal_os", "ao", "curvature"],
+    "bit_depth": 16,
+    "resolution_px": [512, 512],
+    "normal_y": "+Y",
+    "padding_px": 8,
+    "samples_per_axis": 2,
+    "ao_distance_m": 0.02,
+    "ao_rays": 32,
+    "curvature_radius_m": 0.002
+  }
+}

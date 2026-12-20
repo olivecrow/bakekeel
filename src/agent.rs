@@ -86,6 +86,16 @@ pub(crate) fn request(op: &str, raw: Value, base: &Path) -> Result<Request> {
     } else {
         let spec = schemars::schema_for!(Params);
         fields(&raw["params"], spec.as_value(), "params")?;
+        if raw["params"]["mode"] != "lod0" {
+            for key in ["front_m", "rear_m"] {
+                if raw["params"].get(key).is_none() {
+                    return Err(
+                        invalid("INVALID_PARAMS", "Projection needs front_m and rear_m")
+                            .at(&format!("params.{key}")),
+                    );
+                }
+            }
+        }
         if let Some(outputs) = raw["params"]["outputs"].as_array() {
             for (i, layout) in outputs.iter().enumerate() {
                 fields(
@@ -233,8 +243,8 @@ pub fn cli(args: &[String], cancel: &AtomicBool) -> (u8, Value) {
         ["describe", "--json"] => {
             let mut info = json!({"tool":"bakekeel","interface_version":1,"version":VERSION,
             "release_tag":option_env!("KEEL_RELEASE_TAG"),"operations":OPS,"limits":{"request_bytes":MAX_JOB_BYTES},
-            "features":["file_jobs","stdin","cpu","full_bake","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
-            "maps":["normal_ts","normal_os","ao","curvature","thickness"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
+            "features":["file_jobs","stdin","cpu","full_bake","self_bake","channel_packing","dry_run"],"formats":["triangulated_obj","linear_png8","linear_png16"],
+            "modes":["high_to_low","lod0"],"maps":["normal_ts","normal_os","ao","curvature","thickness"],"platform":{"backend":"cpu","backends":["cpu"],"max_axis_px":4096}});
             info["documentation"] = json!({
                 "index":catalog::INDEX, "list":"describe --features --json",
                 "read":"describe --feature <name> --json"

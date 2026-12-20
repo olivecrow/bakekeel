@@ -15,10 +15,14 @@ pub fn describe(op: &str) -> Value {
         json!({"type":"integer","minimum":1,"maximum":4096});
     params["properties"]["maps"]["uniqueItems"] = json!(true);
     params["properties"]["outputs"]["minItems"] = json!(1);
-    params["allOf"] = json!([{"anyOf":[
-        {"properties":{"front_m":{"exclusiveMinimum":0}}},
-        {"properties":{"rear_m":{"exclusiveMinimum":0}}}
-    ]}]);
+    params["allOf"] = json!([{
+        "if":{"required":["mode"],"properties":{"mode":{"const":"lod0"}}},
+        "then":{"properties":{"front_m":{"const":0},"rear_m":{"const":0}}},
+        "else":{"required":["front_m","rear_m"], "anyOf":[
+            {"properties":{"front_m":{"exclusiveMinimum":0}}},
+            {"properties":{"rear_m":{"exclusiveMinimum":0}}}
+        ]}
+    }]);
     req["$defs"]["Layout"]["properties"]["channels"]["oneOf"] = json!([
         {"minItems":1,"maxItems":1},{"minItems":3,"maxItems":4}
     ]);
@@ -82,6 +86,7 @@ pub fn describe(op: &str) -> Value {
         properties["files_total"] = count.clone();
         properties["inputs_total"] = count.clone();
     }
+    properties["mode"] = json!({"enum":["high_to_low","lod0"]});
     properties["backend"] = json!({"enum":["cpu","gpu"]});
     properties["gpu_device"] = json!({"type":"string","minLength":1});
     properties["bit_depth"] = json!({"type":"integer","enum":[8,16]});

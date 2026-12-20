@@ -48,6 +48,15 @@ pub struct Layout {
     /// L, RGB or RGBA. Invert scalar sources only.
     pub channels: Vec<Channel>,
 }
+/// The default requires a distinct High input. LOD0 samples the receiver itself.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BakeMode {
+    #[default]
+    HighToLow,
+    Lod0,
+}
+
 /// Explicit execution choice. A requested GPU run never falls back to CPU.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +69,9 @@ pub enum Backend {
 #[derive(Clone, Serialize, Deserialize, JsonSchema, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Params {
+    /// high_to_low projects a High mesh. lod0 uses the UV-mapped Low directly.
+    #[serde(default)]
+    pub mode: BakeMode,
     /// Defaults to CPU. GPU jobs prefer DXR for AO and use D3D11 otherwise.
     #[serde(default)]
     pub backend: Backend,
@@ -77,9 +89,11 @@ pub struct Params {
     pub padding_px: u32,
     #[schemars(range(min = 1, max = 8))]
     pub samples_per_axis: u32,
-    /// Front and rear distances in meters. At least one must be positive.
+    /// Projection distances in meters. Omit both for lod0.
+    #[serde(default)]
     #[schemars(range(min = 0, max = 10000))]
     pub front_m: f32,
+    #[serde(default)]
     #[schemars(range(min = 0, max = 10000))]
     pub rear_m: f32,
     /// Required for AO, in meters, greater than 0.00001.
@@ -131,7 +145,7 @@ impl Params {
             || !matches!(self.normal_y.as_str(), "+Y" | "-Y")
             || self.padding_px > 64
             || !(1..=8).contains(&self.samples_per_axis)
-            || self.front_m + self.rear_m <= 0.
+            || (self.front_m + self.rear_m > 0.) != (self.mode == BakeMode::HighToLow)
             || [self.front_m, self.rear_m]
                 .iter()
                 .any(|v| !(0.0..=10000.).contains(v))
@@ -250,7 +264,8 @@ pub struct Asset {
 pub struct Pair {
     pub id: String,
     pub set: String,
-    pub high: String,
+    /// Required in high_to_low mode. Omit High and cage fields for lod0.
+    pub high: Option<String>,
     pub low: String,
     pub materials: Vec<String>,
     pub uv_channel: String,

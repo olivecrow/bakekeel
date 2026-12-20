@@ -73,7 +73,8 @@ pub(crate) struct Low {
     pub sign: f32,
     pub root: u32,
     pub object: u32,
-    pub has_cage: u32,
+    pub flags: u32,
+    pub component: u32,
     pub origin: [f32; 2],
     pub du: [f32; 2],
     pub dv: [f32; 2],
@@ -173,37 +174,39 @@ impl Session {
         let tris = trees.iter().map(|t| t.gpu_triangles().len()).sum::<usize>();
         capacity::<Node>(nodes)?;
         capacity::<Triangle>(tris)?;
-        capacity::<Cluster>(trees.len() * 2 - 1)?;
+        capacity::<Cluster>((trees.len() * 2).saturating_sub(1))?;
         compute.bind();
         cancelled(cancel)?;
         let mut roots = Vec::with_capacity(trees.len());
-        // Release each packing vector before preparing the next upload.
-        {
-            let mut data = Vec::with_capacity(nodes);
-            let mut first = 0;
-            for tree in trees {
-                let root = data.len() as u32;
-                roots.push(root);
-                data.extend(tree.gpu_nodes(root, first));
-                first += tree.gpu_triangles().len() as u32;
+        if !trees.is_empty() {
+            // Release each packing vector before preparing the next upload.
+            {
+                let mut data = Vec::with_capacity(nodes);
+                let mut first = 0;
+                for tree in trees {
+                    let root = data.len() as u32;
+                    roots.push(root);
+                    data.extend(tree.gpu_nodes(root, first));
+                    first += tree.gpu_triangles().len() as u32;
+                }
+                compute.input(0, &data)?;
             }
-            compute.input(0, &data)?;
-        }
-        cancelled(cancel)?;
-        {
-            let mut data = Vec::with_capacity(tris);
-            for tree in trees {
-                data.extend(tree.gpu_triangles());
+            cancelled(cancel)?;
+            {
+                let mut data = Vec::with_capacity(tris);
+                for tree in trees {
+                    data.extend(tree.gpu_triangles());
+                }
+                compute.triangles(&data, cancel)?;
             }
-            compute.triangles(&data, cancel)?;
-        }
-        cancelled(cancel)?;
-        {
-            let mut data = Vec::with_capacity(tris);
-            for tree in trees {
-                data.extend(tree.gpu_normals());
+            cancelled(cancel)?;
+            {
+                let mut data = Vec::with_capacity(tris);
+                for tree in trees {
+                    data.extend(tree.gpu_normals());
+                }
+                compute.input(2, &data)?;
             }
-            compute.input(2, &data)?;
         }
         let clusters = if trees.len() > 1 {
             let data = world.gpu_clusters(&roots);
@@ -276,7 +279,11 @@ impl Session {
     }
 
     pub fn root(&self, pair: usize) -> u32 {
-        self.roots[pair]
+        if self.roots.is_empty() {
+            0
+        } else {
+            self.roots[pair]
+        }
     }
 
     pub fn begin_set(&self, count: usize, low: impl Iterator<Item = Low>) -> Result<Set<'_>> {

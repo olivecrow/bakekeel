@@ -28,6 +28,6 @@ Choose 1–4096 pixels per axis, 0–64 pixels of padding and 1–8 samples per 
 
 Keep `normal_y` as `"+Y"` or `"-Y"` even for scalar and object-only jobs. Omit unused map settings. Each map appears once in `params.maps`. Omit `outputs` for one file per map or specify [channel packing](channel_packing.md). Use [plan](plan.md), [run](run.md) and [check](check.md).
 
-All pairs and [texture sets](texture_sets.md) are recomputed. BakeKeel requires explicit High and Low inputs. It has no self-bake operation, part filters, regions, reuse or `if_revision`.
+All pairs and [texture sets](texture_sets.md) are recomputed. The default `high_to_low` mode requires High and Low inputs. For Low alone choose [LOD0 self-baking](self_bake.md). Both modes reject part filters, regions, reuse and `if_revision`.
 
 [All features](../usage.md)

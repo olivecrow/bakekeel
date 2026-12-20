@@ -45,7 +45,12 @@ fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(p)
 }
-pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) -> Result<Asset> {
+pub fn parse(
+    root: &Path,
+    bytes: &[u8],
+    inputs: &mut BTreeMap<PathBuf, String>,
+    mode: BakeMode,
+) -> Result<Asset> {
     let doc: Value = json_input::parse(bytes, "inputs.asset")?;
     if doc.get("handoff").is_none() {
         return serde_json::from_value(doc).map_err(|e| invalid("INVALID_ASSET", e));
@@ -116,8 +121,10 @@ pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) 
             Ok((relative, digest))
         };
         let (low, low_sha) = file("low_poly")?;
-        let (high, high_sha) = file("high_poly")?;
-        let (cage, cage_sha) = if r.get("cage").is_some() {
+        // For a self-bake, even a paired handoff needs only its Low payloads.
+        let project = mode == BakeMode::HighToLow;
+        let (high, high_sha) = project.then(|| file("high_poly")).transpose()?.unzip();
+        let (cage, cage_sha) = if project && r.get("cage").is_some() {
             if r["cage"]["source"] != "low_poly"
                 || r["cage"]["topology_hash"] != r["low_poly"]["topology_hash"]
             {
@@ -146,7 +153,11 @@ pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) 
         } else {
             None
         };
-        for (name, key) in [(&high, "high_poly"), (&low, "low_poly")] {
+        for (name, key) in high
+            .iter()
+            .map(|h| (h, "high_poly"))
+            .chain([(&low, "low_poly")])
+        {
             let bytes = fs::read(root.join(name)).map_err(input_error)?;
             if sha(&bytes) != inputs[&root.join(name)] {
                 return Err(bad());
@@ -165,7 +176,7 @@ pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) 
             low,
             cage,
             transform,
-            high_sha256: Some(high_sha),
+            high_sha256: high_sha,
             low_sha256: Some(low_sha),
             cage_sha256: cage_sha,
             materials: serde_json::from_value(r["material_slots"].clone()).map_err(|_| bad())?,
@@ -262,7 +273,26 @@ fn verified_handoff() {
     let flag = AtomicBool::new(false);
     let r = job("plan", q, &root, &flag);
     assert_eq!(r.0, 0, "{}", r.1);
+    let mut stale = h.clone();
+    stale["pairs"][0]["low_poly"]["geometry_hash"] = "stale".into();
+    fs::write(root.join("provider.json"), stale.to_string()).unwrap();
+    assert_eq!(job("plan", q, &root, &flag).0, 3);
+    fs::write(root.join("provider.json"), h.to_string()).unwrap();
+    // A self-bake must not open or validate the optional High or cage payload.
+    fs::remove_file(root.join("high.obj")).unwrap();
+    let mut low_job: Value = serde_json::from_slice(q).unwrap();
+    let p = &mut low_job["params"];
+    p["mode"] = json!("lod0");
+    p["maps"] = json!(["normal_os"]);
+    for key in ["front_m", "rear_m", "outputs"] {
+        p.as_object_mut().unwrap().remove(key);
+    }
+    let low_job = serde_json::to_vec(&low_job).unwrap();
+    let r = job("plan", &low_job, &root, &flag);
+    assert_eq!(r.0, 0, "{}", r.1);
+    assert_eq!(r.1["result"]["inputs"].as_array().unwrap().len(), 3);
+    assert_eq!(r.1["result"]["high_triangles"], 0);
     h["pairs"][0]["low_poly"]["geometry_hash"] = "stale".into();
     fs::write(root.join("provider.json"), h.to_string()).unwrap();
-    assert_eq!(job("plan", q, &root, &flag).0, 3);
+    assert_eq!(job("plan", &low_job, &root, &flag).0, 3);
 }

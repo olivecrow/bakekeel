@@ -232,36 +232,39 @@ impl Context<'_> {
         let p = self.params;
         let pos = interpolate(f.p, b);
         let n = interpolate(f.n, b).normalize();
-        let (start, d, len) = if let Some(c) = f.cage {
-            let a = interpolate(c, b);
-            let ray = pos - a;
-            (a, ray.normalize(), ray.length() + p.rear_m)
-        } else {
-            (pos + n * p.front_m, -n, p.front_m + p.rear_m)
-        };
         pixel.covered += 1;
         pixel.chart = r.chart;
         pixel.pair = r.pair;
         let world = self.tracer.cpu();
-        let tree = &world.trees[r.pair];
-        let Some(h) = tree.trace(start, d, 0., len, Mode::Primary) else {
-            if world
-                .trees
-                .iter()
-                .enumerate()
-                .any(|(i, t)| i != r.pair && t.trace(start, d, 0., len, Mode::Secondary).is_some())
-            {
-                pixel.wrong += 1
+        let h = if p.mode == BakeMode::Lod0 {
+            Hit::on_surface(pos, n, f.component)
+        } else {
+            let (start, d, len) = if let Some(c) = f.cage {
+                let a = interpolate(c, b);
+                let ray = pos - a;
+                (a, ray.normalize(), ray.length() + p.rear_m)
             } else {
-                pixel.miss += 1
+                (pos + n * p.front_m, -n, p.front_m + p.rear_m)
+            };
+            let Some(h) = world.trees[r.pair].trace(start, d, 0., len, Mode::Primary) else {
+                if world.trees.iter().enumerate().any(|(i, t)| {
+                    i != r.pair && t.trace(start, d, 0., len, Mode::Secondary).is_some()
+                }) {
+                    pixel.wrong += 1
+                } else {
+                    pixel.miss += 1
+                }
+                return;
+            };
+            if h.back {
+                pixel.back += 1;
+                return;
             }
-            return;
+            h
         };
-        if h.back {
-            pixel.back += 1;
-            return;
-        }
-        if self.tangent {
+        if self.tangent && p.mode == BakeMode::Lod0 {
+            pixel.normal_ts += Vec3::Z;
+        } else if self.tangent {
             let t = interpolate(f.tangent.map(|v| v.truncate()), b);
             let t = (t - n * t.dot(n)).normalize();
             let bitangent = n.cross(t) * f.tangent[0].w;
@@ -280,10 +283,16 @@ impl Context<'_> {
             pixel.ao += ao(self, r.pair, h, near, sub, rotation);
         }
         if self.curvature {
-            pixel.curvature += curvature(tree, h, p.curvature_radius_m.unwrap())
+            pixel.curvature += curvature(&world.trees[r.pair], h, p.curvature_radius_m.unwrap())
         }
         if self.thickness {
-            match tree.trace(h.point, -h.normal, 0., f32::INFINITY, Mode::Exit(h.group)) {
+            match world.trees[r.pair].trace(
+                h.point,
+                -h.normal,
+                0.,
+                f32::INFINITY,
+                Mode::Exit(h.group),
+            ) {
                 Some(x) => pixel.thickness += (x.distance / p.thickness_range_m.unwrap()).min(1.),
                 None => pixel.missing_exit += 1,
             }
@@ -596,7 +605,7 @@ pub fn render(
         let pair = part[0].0;
         let chart_base = raster.len() + 1;
         let mut m = Mesh { faces: part };
-        if ctx.tangent {
+        if ctx.tangent && params.mode != BakeMode::Lod0 {
             bevy_mikktspace::generate_tangents(&mut m)
                 .map_err(|_| reject("TANGENTS", "MikkTSpace failed"))?;
             if m.faces
@@ -626,7 +635,7 @@ pub fn render(
                 du: -(c - a).perp() / det,
                 dv: (b - a).perp() / det,
                 bounds,
-                chart: u32::try_from(chart_base + face.group)
+                chart: u32::try_from(chart_base + face.group as usize)
                     .map_err(|_| invalid("INVALID_ASSET", "Too many Low faces"))?,
             });
         }
@@ -648,7 +657,9 @@ pub fn render(
                         Some(m) if *m != Mat3::IDENTITY => r.pair as u32,
                         _ => u32::MAX,
                     },
-                    has_cage: f.cage.is_some() as u32,
+                    flags: u32::from(f.cage.is_some())
+                        | (u32::from(params.mode == BakeMode::Lod0) << 1),
+                    component: f.component,
                     origin: r.origin.to_array(),
                     du: r.du.to_array(),
                     dv: r.dv.to_array(),
