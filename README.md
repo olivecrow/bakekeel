@@ -8,6 +8,29 @@ BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes.
 
 On `development`, [bake LOD0 alone](docs/features/self_bake.md) or [adjust normal strength by physical width and height](docs/features/relief_bands.md). Check `describe --json` for `self_bake` and `relief_bands`. These options are absent from the published beta 2.
 
+## Get the Windows CLI from a terminal
+
+The published Windows x64 archive needs no installer. In PowerShell from an empty folder, use GitHub CLI to download this beta and verify the exact archive before extraction.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$zip = 'BakeKeel-v0.1.0-beta.2-windows-x86_64.zip'
+gh release download v0.1.0-beta.2 --repo olivecrow/bakekeel --pattern $zip --pattern SHA256SUMS.txt
+if ($LASTEXITCODE) { throw 'Download failed' }
+$rows = @(Get-Content SHA256SUMS.txt | Where-Object { $_ -cmatch ('^[a-fA-F0-9]{64}\s+\*?' + [regex]::Escape($zip) + '$') })
+if ($rows.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $rows[0].Substring(0,64)) { throw 'Checksum mismatch' }
+if (Test-Path -LiteralPath 'BakeKeel') { throw 'Choose a fresh folder' }
+Expand-Archive -LiteralPath $zip -DestinationPath 'BakeKeel'
+Set-Location -LiteralPath 'BakeKeel'
+.\bakekeel.exe describe --json
+```
+
+Confirm `tool` is `bakekeel`, `release_tag` is `v0.1.0-beta.2` and `interface_version` is 1. Use the guides shipped with that build. Check discovery before using features in this checkout.
+
+### Platform targets
+
+Windows, macOS and Linux are development targets. Only Windows x64 has a verified binary package here. Native macOS and Linux runs are unverified. Use the locked Cargo build below on a source checkout. On macOS and Linux, run `./target/release/bakekeel describe --json` from the root. The CPU backend is the baseline on all three targets. D3D11 and DXR are optional Windows acceleration paths.
+
 ## Bake the example
 
 Download the [v0.1.0-beta.2 Windows x64 ZIP](https://github.com/olivecrow/bakekeel/releases/download/v0.1.0-beta.2/BakeKeel-v0.1.0-beta.2-windows-x86_64.zip) and compare its SHA-256 with [SHA256SUMS.txt](https://github.com/olivecrow/bakekeel/releases/download/v0.1.0-beta.2/SHA256SUMS.txt). Extract into a new folder. In PowerShell from that folder, run

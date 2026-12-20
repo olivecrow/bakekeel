@@ -29,4 +29,4 @@ fn main() -> io::Result<ExitCode> {
 }
 ```
 
-[All features](../usage.md)
+[File jobs](file_jobs.md) · [Exit codes and cancellation](cancellation.md) · [Check a result](check.md) · [All features](../usage.md)

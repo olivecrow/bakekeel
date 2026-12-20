@@ -17,7 +17,6 @@ serde_json = "1"
 sha2 = "0.10"
 ctrlc = "3"
 schemars = "1.2"
-blake3 = "1"
 pathdiff = "0.2"
 tempfile = "3"
 
@@ -26,7 +25,13 @@ default = ["dxr"]
 dxr = ["gpu", "windows/Win32_Graphics_Direct3D12", "windows/Win32_System_LibraryLoader"]
 gpu = ["dep:windows", "dep:bytemuck"]
 
+# Keep native Windows hashing. Other targets can build the CPU CLI without
+# a separate C cross-compiler for the optional SIMD implementation.
+[target.'cfg(not(windows))'.dependencies]
+blake3 = { version = "1", features = ["pure"] }
+
 [target.'cfg(windows)'.dependencies]
+blake3 = "1"
 bytemuck = { version = "1.25", features = ["derive"], optional = true }
 windows = { version = "0.62", optional = true, default-features = false, features = [
     "Win32_Graphics_Direct3D",

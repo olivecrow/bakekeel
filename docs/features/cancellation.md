@@ -13,4 +13,4 @@ Each JSON invocation returns one object and a newline. `request_id` correlates r
 
 `plan` reports an existing destination as a blocker. A write or a `run` preview with that path returns `OUTPUT_EXISTS`. On Ctrl+C the CLI requests cooperative cancellation. A handled cancellation returns `CANCELLED`. If the response is missing or contradicts the exit code, inspect the destination and check the manifest before retrying.
 
-[All features](../usage.md)
+[Check a result](check.md) · [Read the manifest](manifests.md) · [All features](../usage.md)

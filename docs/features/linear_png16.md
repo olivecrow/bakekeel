@@ -19,4 +19,4 @@ $job | ConvertTo-Json -Depth 10 | .\bakekeel.exe run --request - --json
 
 The native manifest stores the effective depth in `params.bit_depth`. A missing depth in an older manifest means 8. Both result checks compare the recorded depth with each PNG header.
 
-[All features](../usage.md)
+[8-bit output](linear_png8.md) · [Channel packing](channel_packing.md) · [Check a result](check.md) · [All features](../usage.md)

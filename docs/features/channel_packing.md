@@ -12,4 +12,4 @@ To create an inverted AO channel next to thickness and a constant, select `ao` a
 [{"file":"packed.png","channels":[{"source":"ao","invert":true},"thickness",0]}]
 ```
 
-[All features](../usage.md)
+[Ambient occlusion](ao.md) · [Thickness](thickness.md) · [16-bit output](linear_png16.md) · [All features](../usage.md)
