@@ -1,0 +1,13 @@
+{
+  "interface_version":1, "request_id":"mixed", "inputs":{"asset":"mixed.json"}, "output_dir":"out/mixed",
+  "params":{
+    "mode":"mixed", "front_m":0.004, "rear_m":0.004,
+    "maps":["normal_ws","id","ao","bent_normal","curvature","thickness"], "id_source":"pair",
+    "resolution_px":[64,64], "padding_px":4, "samples_per_axis":2, "bit_depth":16,
+    "ao_scope":"scene", "ao_min_m":0.00001, "ao_distance_m":0.04, "ao_rays":128,
+    "ao_spread_deg":170, "ao_distribution":"uniform", "ao_attenuation":"quadratic",
+    "curvature_radius_m":0.003, "curvature_rays":32,
+    "thickness_mode":"hemisphere", "thickness_range_m":0.03, "thickness_min_m":0.00001,
+    "thickness_rays":64, "thickness_distribution":"cosine", "thickness_spread_deg":120
+  }
+}

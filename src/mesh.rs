@@ -1,15 +1,30 @@
+pub(crate) mod relief;
 use crate::*;
 use glam::{DVec2, Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::collections::{BTreeMap, HashMap};
 
+// Cage positions and adjusted direct normals are mutually exclusive.
+#[derive(Clone, Copy, Default)]
+pub enum FaceData {
+    #[default]
+    None,
+    Cage([Vec3; 3]),
+    Relief([Vec3; 3]),
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Face {
+    pub direct: bool,
+    pub index: u32,
+    pub attributes: Attributes,
     pub p: [Vec3; 3],
     pub n: [Vec3; 3],
     pub uv: [Vec2; 3],
     pub tangent: [Vec4; 3],
-    pub cage: Option<[Vec3; 3]>,
-    pub group: usize,
+    pub aux: FaceData,
+    // UV chart and closed shell are independent. An exit can cross a UV seam.
+    pub group: u32,
+    pub component: u32,
 }
 // MikkTSpace writes into the final Low faces in place.
 pub struct Mesh<'a> {
@@ -39,18 +54,31 @@ impl bevy_mikktspace::Geometry for Mesh<'_> {
 }
 // Keep High geometry indexed. Only Low needs texture coordinates,
 // tangent frames and cage storage. Indices are validated at parse time.
+#[derive(Clone, Copy, Default)]
+pub struct Attributes {
+    pub id: [u8; 3],
+    pub opacity: f32,
+}
+
 #[derive(Default)]
 pub struct Triangle {
+    pub attributes: Attributes,
     pub n: [Vec3; 3],
     indices: [u32; 3],
     pub group: u32,
 }
 pub struct IndexedMesh {
+    colors: Vec<Vec3>,
     pub faces: Vec<Triangle>,
+    pub adjusted: Vec<[Vec3; 3]>,
     vertices: Vec<Vec3>,
     uvs: Vec<[Vec2; 3]>,
 }
 impl IndexedMesh {
+    pub fn vertex_color(&self, index: usize, b: Vec2) -> Vec3 {
+        let [a, x, y] = self.faces[index].indices.map(|i| self.colors[i as usize]);
+        a + (x - a) * b.x + (y - a) * b.y
+    }
     pub fn points(&self, f: &Triangle) -> [Vec3; 3] {
         f.indices.map(|i| self.vertices[i as usize])
     }
@@ -87,7 +115,35 @@ fn idx(s: &str, n: usize) -> Option<usize> {
     };
     (j < n).then_some(j)
 }
-fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> {
+pub type Palette = BTreeMap<String, [u8; 3]>;
+fn label(palette: &mut Palette, pair: &Pair, kind: &str, name: &str) -> Result<[u8; 3]> {
+    if name.is_empty()
+        || name.len() > 256
+        || kind == "group" && name.split_whitespace().count() != 1
+    {
+        return Err(reject(
+            "ID_BINDING",
+            format!(
+                "{} needs a single named OBJ {kind} on each source face",
+                pair.id
+            ),
+        ));
+    }
+    let key = format!("{}/{kind}/{name}", pair.id);
+    Ok(*palette.entry(key).or_insert_with_key(|s| {
+        let hash = Sha256::digest(s.as_bytes());
+        [hash[0], hash[1], hash[2]]
+    }))
+}
+
+fn parse(
+    bytes: &[u8],
+    role: &str,
+    pair: &Pair,
+    m: Mat4,
+    params: &Params,
+    palette: &mut Palette,
+) -> Result<IndexedMesh> {
     let src = std::str::from_utf8(bytes).map_err(|_| reject("OBJ_FORMAT", "Expected UTF-8 OBJ"))?;
     let normal = m.inverse().transpose();
     let mut pos = Vec::new();
@@ -97,6 +153,19 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> 
     let mut uvs = Vec::new();
     let sign = m.determinant().signum();
     let mut material = None;
+    let source = role
+        == if params.mode.resolve(pair.mode)? == PairMode::Lod0 {
+            "low"
+        } else {
+            "high"
+        };
+    let id_kind = (source && params.maps.contains(&Map::Id))
+        .then_some(params.id_source.unwrap_or(IdSource::Material));
+    let id = id_kind == Some(IdSource::Material);
+    let mut colors = Vec::new();
+    let mut object = "";
+    let mut group_name = "";
+    let opacity = source && params.maps.contains(&Map::Opacity) && !params.projection_mask();
     for (line, s) in src.lines().enumerate() {
         let s = s.split('#').next().unwrap().trim();
         if s.is_empty() {
@@ -111,7 +180,31 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> 
         };
         match tag {
             "v" => {
-                let p = m.transform_point3(Vec3::from(numbers::<3>(rest).ok_or_else(bad)?));
+                let xyz = if let Some([x, y, z, r, g, b]) = numbers::<6>(rest) {
+                    if [r, g, b].iter().any(|v| !(0.0..=1.).contains(v)) {
+                        return Err(reject(
+                            "VERTEX_COLOR",
+                            format!(
+                                "{} {role} line {} expects linear vertex RGB in [0,1]",
+                                pair.id,
+                                line + 1
+                            ),
+                        ));
+                    }
+                    if id_kind == Some(IdSource::VertexColor) {
+                        colors.push(Vec3::new(r, g, b));
+                    }
+                    [x, y, z]
+                } else {
+                    if id_kind == Some(IdSource::VertexColor) {
+                        return Err(reject(
+                            "VERTEX_COLOR",
+                            format!("{} {role} line {} needs v x y z r g b", pair.id, line + 1),
+                        ));
+                    }
+                    numbers::<3>(rest).ok_or_else(bad)?
+                };
+                let p = m.transform_point3(Vec3::from(xyz));
                 if !p.is_finite() || p.abs().max_element() > 1e6 {
                     return Err(bad());
                 }
@@ -131,17 +224,58 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> 
                 )
             }
             "usemtl" => material = Some(rest.trim()),
-            "o" | "s" | "g" | "mtllib" => (),
+            "o" => object = rest.trim(),
+            "g" => group_name = rest.trim(),
+            "s" | "mtllib" => (),
             "f" => {
                 if role != "cage"
                     && match material {
                         Some(t) => !pair.materials.iter().any(|s| s == t),
-                        None => pair.materials.len() != 1,
+                        None => {
+                            pair.materials.len() > 1 || (id || opacity) && pair.materials.is_empty()
+                        }
                     }
                 {
                     return Err(reject("MATERIAL", "Unknown or ambiguous OBJ material"));
                 }
                 let mut tri = Triangle::default();
+                match id_kind {
+                    Some(IdSource::Pair) => {
+                        tri.attributes.id = label(palette, pair, "pair", &pair.id)?
+                    }
+                    Some(IdSource::Mesh) => {
+                        tri.attributes.id = label(palette, pair, "mesh", object)?
+                    }
+                    Some(IdSource::Group) => {
+                        tri.attributes.id = label(palette, pair, "group", group_name)?
+                    }
+                    _ => {}
+                }
+                if id || opacity {
+                    let slot = material.unwrap_or(&pair.materials[0]);
+                    let data = pair.source_attributes.get(slot);
+                    let missing = |code, key: &str| {
+                        reject(
+                            code,
+                            format!(
+                                "Pair {} {role} line {} needs {key} for material {slot}",
+                                pair.id,
+                                line + 1
+                            ),
+                        )
+                        .at("pairs.source_attributes")
+                    };
+                    if id {
+                        tri.attributes.id = data
+                            .and_then(|a| a.id)
+                            .ok_or_else(|| missing("MISSING_ID", "id"))?;
+                    }
+                    if opacity {
+                        tri.attributes.opacity = data
+                            .and_then(|a| a.opacity)
+                            .ok_or_else(|| missing("MISSING_OPACITY", "opacity"))?;
+                    }
+                }
                 let mut uv_tri = [Vec2::ZERO; 3];
                 let mut corners = rest.split_whitespace();
                 for (j, uv_corner) in uv_tri.iter_mut().enumerate() {
@@ -192,8 +326,10 @@ fn parse(bytes: &[u8], role: &str, pair: &Pair, m: Mat4) -> Result<IndexedMesh> 
         return Err(reject("EMPTY_MESH", role));
     }
     Ok(IndexedMesh {
+        colors,
         faces,
         vertices: pos,
+        adjusted: Vec::new(),
         uvs,
     })
 }
@@ -241,7 +377,7 @@ fn group(mesh: &mut IndexedMesh, low: bool, closed: bool) -> Result<()> {
     if closed && edges.values().any(|v| !v.2) {
         return Err(reject(
             "OPEN_SHELL",
-            "Thickness requires closed High geometry",
+            "Thickness requires closed source geometry",
         ));
     }
     drop(edges);
@@ -325,14 +461,31 @@ fn audit(faces: &[(usize, Face)], params: &Params) -> Result<()> {
 }
 
 pub struct Scene {
+    pub palette: Palette,
+    pub pair_modes: BTreeMap<String, PairMode>,
     pub inputs: BTreeMap<PathBuf, String>,
     pub ids: Vec<String>,
-    pub high: Vec<IndexedMesh>,
+    pub sources: Vec<IndexedMesh>,
     // One matrix per pair only for normal_os. A shared atlas can contain
     // multiple independent object frames.
     pub normal_to_object: Vec<Mat3>,
     pub sets: BTreeMap<String, Vec<(usize, Face)>>,
 }
+impl Scene {
+    // Position describes the placed receiver. A shared range keeps gradients
+    // continuous between texture sets and independent of High or cage extent.
+    pub fn position_bounds(&self, params: &Params) -> Option<[[f32; 3]; 2]> {
+        if !params.maps.contains(&Map::Position) {
+            return None;
+        }
+        let (lo, hi) = self.sets.values().flatten().flat_map(|(_, f)| f.p).fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), p| (lo.min(p), hi.max(p)),
+        );
+        Some([lo.to_array(), hi.to_array()])
+    }
+}
+
 pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene> {
     let asset = asset.canonicalize().map_err(input_error)?;
     let root = asset
@@ -340,7 +493,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         .ok_or_else(|| invalid("INPUT_PATH", "Expected an asset file"))?;
     let bytes = fs::read(&asset).map_err(input_error)?;
     let mut inputs = BTreeMap::from([(asset.clone(), sha(&bytes))]);
-    let a = provider::parse(root, &bytes, &mut inputs)?;
+    let a = provider::parse(root, &bytes, &mut inputs, params.mode)?;
     if a.schema_version != 1
         || a.unit != "m"
         || a.handedness != "RH"
@@ -354,9 +507,11 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
         ));
     }
     let mut scene = Scene {
+        palette: BTreeMap::new(),
+        pair_modes: BTreeMap::new(),
         inputs,
         ids: vec![],
-        high: vec![],
+        sources: vec![],
         normal_to_object: vec![],
         sets: BTreeMap::new(),
     };
@@ -369,7 +524,6 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
                 .sets
                 .keys()
                 .any(|k| k != &p.set && k.eq_ignore_ascii_case(&p.set))
-            || p.materials.is_empty()
             || p.materials.iter().any(|s| s.trim().is_empty())
             || p.uv_channel.trim().is_empty()
             || p.cage.is_none() && p.cage_sha256.is_some()
@@ -378,6 +532,21 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
                 "PAIR",
                 "Invalid ID, set collision, UV name, cage or material list",
             ));
+        }
+        let mode = params.mode.resolve(p.mode)?;
+        if params.mode == BakeMode::Mixed {
+            scene.pair_modes.insert(p.id.clone(), mode);
+        }
+        for (slot, data) in &p.source_attributes {
+            if !p.materials.contains(slot)
+                || data.opacity.is_some_and(|v| !(0.0..=1.0).contains(&v))
+            {
+                return Err(invalid(
+                    "SOURCE_ATTRIBUTES",
+                    "Use a declared material slot and linear opacity in [0,1]",
+                )
+                .at("pairs.source_attributes"));
+            }
         }
         let m = p
             .transform
@@ -414,7 +583,7 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             {
                 return Err(reject("INPUT_DRIFT", name));
             }
-            let obj = parse(&bytes, role, p, m)?;
+            let obj = parse(&bytes, role, p, m, params, &mut scene.palette)?;
             if role == "low" {
                 let verified = match &p.uv_proof {
                     None => p.uv_channel == "uv0",
@@ -437,7 +606,30 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             }
             Ok(obj)
         };
-        let mut high = read(&p.high, "high", &p.high_sha256)?;
+        match mode {
+            PairMode::HighToLow if p.high.is_none() => {
+                return Err(
+                    invalid("MISSING_HIGH", "Supply High or request mode lod0").at("pairs.high")
+                );
+            }
+            PairMode::Lod0
+                if p.high.is_some()
+                    || p.high_sha256.is_some()
+                    || p.cage.is_some()
+                    || p.cage_sha256.is_some() =>
+            {
+                return Err(
+                    invalid("LOD0_INPUT", "LOD0 accepts Low only, without High or cage")
+                        .at("pairs"),
+                );
+            }
+            _ => {}
+        }
+        let mut high = p
+            .high
+            .as_ref()
+            .map(|name| read(name, "high", &p.high_sha256))
+            .transpose()?;
         let mut low = read(&p.low, "low", &p.low_sha256)?;
         let mut cage = p
             .cage
@@ -445,7 +637,9 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             .map(|name| read(name, "cage", &p.cage_sha256))
             .transpose()?;
         if m.determinant() < 0. {
-            high.reverse();
+            if let Some(h) = &mut high {
+                h.reverse()
+            }
             low.reverse();
             if let Some(c) = &mut cage {
                 c.reverse();
@@ -471,33 +665,75 @@ pub fn load(asset: &Path, params: &Params, cancel: &AtomicBool) -> Result<Scene>
             }
         }
         group(&mut low, true, false)?;
-        group(&mut high, false, params.maps.contains(&Map::Thickness))?;
-        let (lo, hi) = low.bounds();
-        let (a, b) = high.bounds();
-        if (a - hi).max_element() > reach || (lo - b).max_element() > reach {
-            return Err(reject("BOUNDS", "High outside projection bounds"));
+        if let Some(h) = &high {
+            let (lo, hi) = low.bounds();
+            let (a, b) = h.bounds();
+            if (a - hi).max_element() > reach || (lo - b).max_element() > reach {
+                return Err(reject("BOUNDS", "High outside projection bounds"));
+            }
         }
         if params.maps.contains(&Map::NormalOs) {
             // Loading applies M^-T to normals. Undo that with M^T, omitting translation.
             scene.normal_to_object.push(Mat3::from_mat4(m).transpose());
         }
         scene.ids.push(p.id.clone());
-        scene
-            .sets
-            .entry(p.set.clone())
-            .or_default()
-            .extend(low.faces.iter().enumerate().map(|(j, f)| {
-                let face = Face {
-                    p: low.points(f),
-                    n: f.n,
-                    uv: low.uvs[j],
-                    group: f.group as usize,
-                    cage: cage.as_ref().map(|c| c.points(&c.faces[j])),
-                    tangent: [Vec4::ZERO; 3],
-                };
-                (i, face)
-            }));
-        scene.high.push(high);
+        let faces = scene.sets.entry(p.set.clone()).or_default();
+        let start = faces.len();
+        faces.extend(low.faces.iter().enumerate().map(|(j, f)| {
+            let face = Face {
+                direct: mode == PairMode::Lod0,
+                index: j as u32,
+                attributes: f.attributes,
+                p: low.points(f),
+                n: f.n,
+                uv: low.uvs[j],
+                group: f.group,
+                component: 0,
+                aux: cage
+                    .as_ref()
+                    .map_or(FaceData::None, |c| FaceData::Cage(c.points(&c.faces[j]))),
+                tangent: [Vec4::ZERO; 3],
+            };
+            (i, face)
+        }));
+        // The raster has its UV charts. Move the indexed LOD0 directly into
+        // the source hierarchy, with shell connectivity independent of UVs.
+        let mut source = high.unwrap_or(low);
+        source.uvs = Vec::new();
+        let thickness = params.maps.contains(&Map::Thickness) && !params.hemisphere();
+        // The Low chart pass already checked manifold edges. Only exit
+        // rays need a second grouping independent of UV connectivity.
+        if mode == PairMode::HighToLow || thickness {
+            group(&mut source, false, thickness).map_err(|mut e| {
+                e.message = format!("Pair {}: {}", p.id, e.message);
+                e
+            })?;
+        }
+        if mode == PairMode::Lod0 && thickness {
+            for ((_, face), tri) in faces[start..].iter_mut().zip(&source.faces) {
+                face.component = tri.group;
+            }
+        }
+        scene.sources.push(source);
+    }
+    if params.mode == BakeMode::Mixed
+        && (!scene.pair_modes.values().any(|m| *m == PairMode::Lod0)
+            || !scene.pair_modes.values().any(|m| *m == PairMode::HighToLow))
+    {
+        return Err(invalid(
+            "PAIR_MODE",
+            "Mixed jobs need both high_to_low and lod0 pairs",
+        )
+        .at("pairs.mode"));
+    }
+    let mut colors = BTreeSet::new();
+    for rgb in scene.palette.values() {
+        if *rgb == [0; 3] || !colors.insert(*rgb) {
+            return Err(reject(
+                "ID_COLLISION",
+                "Generated RGB is reserved or ambiguous. Rename the source or provide material IDs",
+            ));
+        }
     }
     for faces in scene.sets.values() {
         audit(faces, params)?
@@ -515,9 +751,11 @@ mod tests {
         // Sloped banks around several troughs. Compare every candidate
         // with the primary traversal, which bypasses all AO cone tests.
         let mut mesh = IndexedMesh {
+            colors: vec![],
             vertices: vec![],
             faces: vec![],
             uvs: vec![],
+            adjusted: vec![],
         };
         const SIDE: u32 = 20;
         for z in 0..=SIDE {
@@ -535,7 +773,7 @@ mod tests {
                     mesh.faces.push(Triangle {
                         indices,
                         n: [Vec3::Y; 3],
-                        group: 0,
+                        ..Default::default()
                     });
                 }
             }

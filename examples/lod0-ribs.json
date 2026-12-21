@@ -1,0 +1,8 @@
+{
+  "schema_version": 1, "unit": "m", "up": "+Y", "forward": "+Z", "handedness": "RH",
+  "pairs": [
+    {"id": "shallow", "set": "shallow", "low": "ribs.obj", "uv_channel": "uv0", "materials": ["steel"]},
+    {"id": "deep", "set": "deep", "low": "ribs.obj", "uv_channel": "uv0", "materials": ["steel"],
+     "transform": [[1,0,0,0], [0,3,0,0.01], [0,0,1,0], [0,0,0,1]]}
+  ]
+}

@@ -1,6 +1,62 @@
 # Full bake comparison
 
-The GPU columns here refer to the original Direct3D 11 implementation. See the [DXR measurements](dxr.md) for the current Windows path.
+## Development comparison
+
+20 December 2026 UTC · Windows 11 x64, Ryzen 5 5600X, 12 logical processors and RTX 3070 8 GB. Locked development build `971320d` used 12 CPU workers and Direct3D 12 DXR. TextureCraft 0.7.3 used GPU ray tracing and default core reservations. Substance 3D Painter 7.4.3 used Embree for normals and DXR for AO.
+
+### Time through both files
+
+Median milliseconds after one warm-up, three measured rounds per size and mode. Start order rotated each round through 2048². At 4096², BakeKeel and Painter rotated in one series and TextureCraft ran separately on the same PC. Each run wrote new files. BakeKeel reports `through_files_ms`, which includes initialization when creating a device. The reused column keeps a Rust baker alive. The other tools use a resident TextureCraft service and an initialized Painter project. Time includes their respective bake and export calls. These measurements exclude process launch and separate result verification.
+
+| Tile | CPU | DXR new | DXR reused | TextureCraft | Painter |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 512² | 66.3 | 417.4 | 42.7 | 272.4 | 1,265.8 |
+| 1024² | 241.1 | 495.4 | 78.2 | 1,078.7 | 1,527.8 |
+| 2048² | 836.2 | 596.4 | 206.8 | 4,430.5 | 2,282.7 |
+| 4096² | 4,245.2 | 1,332.6 | 895.2 | 17,874.4 | 5,495.8 |
+
+The [relief tile and sampling settings](#method) match the original comparison. A four-triangle receiver and 32,768-triangle source produce two 8-bit PNGs with OpenGL tangent normals, AO at 64 rays, 2 × 2 spatial samples and 8 px padding. The current run uses DXR and the installed TextureCraft defaults. See the archived study below for the earlier Direct3D 11 and zero-reserved-core configuration.
+
+<details>
+<summary>Three measured rounds per configuration, in milliseconds</summary>
+
+| Tile | CPU | DXR new | DXR reused | TextureCraft | Painter |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 512² | 67.5 / 65.8 / 66.3 | 417.4 / 470.4 / 411.8 | 39.1 / 43.9 / 42.7 | 272.4 / 287.5 / 266.4 | 1264.5 / 1265.8 / 1277.2 |
+| 1024² | 210.5 / 241.1 / 248.4 | 445.2 / 495.4 / 529.4 | 78.2 / 82.0 / 76.6 | 956.3 / 1205.1 / 1078.7 | 1527.8 / 1485.1 / 1552.3 |
+| 2048² | 836.2 / 833.9 / 885.8 | 593.5 / 614.4 / 596.4 | 206.8 / 207.2 / 191.7 | 4553.4 / 4430.5 / 3983.5 | 2220.9 / 2421.8 / 2282.7 |
+| 4096² | 4016.9 / 4245.2 / 4347.2 | 1293.1 / 1361.1 / 1332.6 | 814.4 / 1489.7 / 895.2 | 20813.7 / 17874.4 / 17415.3 | 5800.2 / 5254.1 / 5495.8 |
+
+</details>
+
+### Output verification
+
+All 80 jobs in the completed series, including warm-ups, produced two decodable images at the requested size. All 48 BakeKeel jobs passed both manifest checks. Their coverage records had zero misses, wrong hits, backfaces or missing exits. Repeated hashes agreed within each BakeKeel backend. The normal PNGs matched across CPU and DXR at every size. AO matched through 2048². At 4096² just two pixels differed by one 8-bit level, at zero-based coordinates (2691, 2239) and (2690, 2240).
+
+For 512², the [original reference procedure](#output-quality) gave mean normal error and mean absolute AO error of 0.28911° and 0.0002528 for BakeKeel, 0.29520° and 0.0005139 for TextureCraft and 0.29588° and 0.0003950 for Painter. The original joint quality target remains unmet. Larger sizes were checked for output integrity and repeatability without rerunning the full independent error reference.
+
+Three initial 4096² warm-up attempts stopped before scoring. TextureCraft first exceeded the 60 s call timeout. After the limit increased to 240 s, the original Direct3D 11 byte-equality check caught the CPU/DXR difference above. A third attempt lost the TextureCraft reply at the longer limit. Its separate run succeeded on the first try. The final series checked repeatability within each backend and verified those exact two differences on every CPU comparison. No scored trial was removed. Executable SHA-256 `406695698b495618ee35ce330254c2a81a9aa974857853a816ad4e3add8096d4`.
+
+### Python height bake
+
+A separate CPU benchmark used the same High and Low OBJ files to produce one linear 8-bit [height map](features/height.md). Use one sample per axis, no padding, a 4 mm signed range and 4 mm front and rear distances. Neither workflow calculated normals or AO as output maps. The Python code is a small reference implementation for this planar receiver with +Y normals. Trimesh supplies mesh loading and ray intersections. It does not provide this comparison as a single bake command.
+
+| Size | Workflow | Three times through PNG in ms | Median ms | Median launch to exit in ms |
+| --- | --- | ---: | ---: | ---: |
+| 512² | BakeKeel CPU | 23.9 / 26.1 / 25.8 | 25.8 | 129.3 |
+| 512² | Python | 332.7 / 319.4 / 305.7 | 319.4 | 2,407.7 |
+| 1024² | BakeKeel CPU | 41.5 / 41.5 / 38.3 | 41.5 | 126.5 |
+| 1024² | Python | 502.2 / 636.5 / 640.4 | 636.5 | 2,609.9 |
+
+Use one warm-up per size and workflow, then three fresh processes each with alternating start order. The chart uses BakeKeel’s `through_files_ms` and the Python interval from reading the request after imports through the PNG save. The last column includes interpreter and process startup. The reference used Python 3.11.9, NumPy 2.4.6, Trimesh 5.2.5, embreex 4.4.0.post1 and Pillow 13.0.0. Set `RAYON_NUM_THREADS=12` and `OPENBLAS_NUM_THREADS=1`.
+
+1. Load both OBJs with `trimesh.load_mesh(process=False, skip_materials=True)`. Visit Low triangles in order. Compute barycentric coordinates at pixel centers in 128-row batches, taking the first owner at shared edges.
+2. For each covered position, start 4 mm above it and trace along −Y with `RayMeshIntersector.intersects_first` from `trimesh.ray.ray_pyembree`. Intersect the selected face plane, check the signed distance range and encode `floor(255 × clamp(0.5 + distance / 0.008, 0, 1) + 0.5)` in metres. Write a grayscale PNG.
+3. Check both BakeKeel manifests. Decode both workflows’ PNGs and compare every pixel. Of 200,704 covered pixels at 512², 9,478 differed by one code value. At 1024², 37,655 of 802,816 differed by one. All remaining values matched, including uncovered pixels. The same counts held across all rounds.
+
+## Direct3D 11 archive
+
+The GPU columns in this archive refer to the original Direct3D 11 implementation. See the [DXR measurements](dxr.md) for the current Windows path.
 
 On the tested relief, the default CPU and a reused GPU device each finished before TextureCraft and Painter in all 20 paired rounds per competitor. A fresh GPU process won every pair from 1024² through 4096². At 512² it beat TextureCraft in two of five bakes. Use the CPU for small one-off jobs. For this scene, use a fresh GPU at 2048² or above, or keep one [Rust baker](usage.md#rust) open for a batch.
 

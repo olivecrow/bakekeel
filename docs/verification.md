@@ -1,5 +1,7 @@
 # Verification
 
+## Historical beta 2 checks
+
 Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1.0-beta.2` with `--version`. The packaged build identifies `v0.1.0-beta.2` in `describe --json`. Other platforms are unverified.
 
 | Keel v1 check | Observed result |
@@ -13,6 +15,22 @@ Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1
 | Independent example | Full slab passed via both manifests. Local moving-handle baking is outside this build and remains unverified. |
 
 The [slab](../examples/job.json) covers 147,456 texels and 589,824 spatial samples. The CLI tests also cover single maps, packed channels, inversion, constants, mirrored seams, signed curvature, thickness, two sets and scene occlusion.
+
+## Sampling and source selection
+
+Run `cargo test --locked --release --test jobs quality::`. The CLI cases in `tests/jobs/quality.rs` read PNGs and check both source modes, visibility across sets, back-facing inward exits, empty samples, signed curvature after rotation, discrete and continuous IDs, rejected settings, coverage locations and record tampering. Run [mixed](features/mixed.md) and [vertex color](features/id_sources.md) in separate fresh destinations.
+
+## Development mesh maps
+
+Run `cargo test --locked --release --test jobs maps::` from a source checkout. The CLI tests in `tests/jobs/maps.rs` decode PNG bytes from neutral inputs. They check the full 16-bit transfer, packed LOD0 maps, placement and inverse-transpose normals, signed height clipping, unblended IDs, transparent edges, shared Low bounds and occlusion across sets. Rejections cover missing attributes, unsupported GPU selections, absent visible directions, mixed-map projection misses and modified records. Run the hardware tests separately on a suitable Windows adapter.
+
+## Development features
+
+Use `describe --json` to check for `self_bake` and `relief_bands`. Beta 2 predates both features.
+
+- [LOD0](features/self_bake.md) accepts a UV-mapped Low on its own. A six-chart 10 mm closed plate tests exit rays across seams, occlusion across two sets and both bit depths. An open sheet must fail [metric thickness](features/thickness.md) validation. [Inward sampling](features/inward_thickness.md) can evaluate it and report missing evidence.
+- The [ribbed panel](features/relief_bands.md) has a 12.5 mm period and 1 mm peak-to-trough height. The center responds to a 0.9–1.1 mm selection across five width ranges and stays unchanged for 0.5–0.9 mm. Tests cover rotation, scale, resolution, split UVs, tangent Y, a broad curve under finer relief and independent normal outputs.
+- On the closed ribbed fixture, compare all three original scalar PNGs byte for byte with the adjusted job on the same backend. Check both modes, both sets and agreement of both normal directions with the CPU reference.
 
 ## CPU update
 
@@ -55,8 +73,8 @@ Run the [example commands](../README.md#bake-the-example) with a fresh destinati
 
 Use `cargo test --locked --release -- --include-ignored --test-threads=1` on Windows with hardware D3D11 to include device tests. On a DXR adapter, confirm the [three-set example](usage.md#three-texture-sets-in-one-job) reports `d3d12_dxr`. Repeat the tests with `--no-default-features --features gpu` before the `--` separator for D3D11 only. Run `cargo test --locked --release --no-default-features` for CPU only. Rebuild with `cargo build --locked --release` to restore the default binary.
 
-The agent guide stays within 250 tokens using o200k_base, including its final newline.
+The body of the [quick start](../AGENTS.md#quick-start) used 241 tokens under `o200k_base`, including its final LF. This count excludes the heading and repository rules.
 
 ## Performance against other tools
 
-The [full bake comparison](comparison.md) covers TextureCraft 0.7.3 and Steam Substance 3D Painter 7.4.3. The CPU and a reused D3D11 device each beat both tools in all five rounds at every tested size. At 512² a fresh GPU missed the paired speed target against TextureCraft. The joint accuracy target remains unmet. The source build matched CPU and GPU files in every round.
+The [development comparison](comparison.md#development-comparison) covers TextureCraft 0.7.3 and Substance 3D Painter 7.4.3. BakeKeel CPU and reused DXR both finished ahead of TextureCraft and Painter on median time at every size. Reused DXR had the lowest median throughout. A new DXR device took longer than TextureCraft at 512². Normal files matched between CPU and DXR. At 4096² two AO pixels differed by one level. The joint accuracy target remains unmet. See the [Direct3D 11 archive](comparison.md#direct3d-11-archive) for the earlier five-round test and the [Python height comparison](comparison.md#python-height-bake) for a single-map CPU workload.

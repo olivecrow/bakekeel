@@ -13,10 +13,13 @@ pub struct HandoffInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
+    pub mode: Option<PairMode>,
     pub id: String,
     pub set: String,
     pub uv_channel: String,
     pub uv_proof: Option<Proof>,
+    #[serde(default)]
+    pub source_attributes: BTreeMap<String, SourceAttributes>,
 }
 #[derive(Deserialize)]
 struct Placement {
@@ -45,7 +48,12 @@ fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(p)
 }
-pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) -> Result<Asset> {
+pub fn parse(
+    root: &Path,
+    bytes: &[u8],
+    inputs: &mut BTreeMap<PathBuf, String>,
+    mode: BakeMode,
+) -> Result<Asset> {
     let doc: Value = json_input::parse(bytes, "inputs.asset")?;
     if doc.get("handoff").is_none() {
         return serde_json::from_value(doc).map_err(|e| invalid("INVALID_ASSET", e));
@@ -116,8 +124,10 @@ pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) 
             Ok((relative, digest))
         };
         let (low, low_sha) = file("low_poly")?;
-        let (high, high_sha) = file("high_poly")?;
-        let (cage, cage_sha) = if r.get("cage").is_some() {
+        // For a self-bake, even a paired handoff needs only its Low payloads.
+        let project = mode.resolve(s.mode)? == PairMode::HighToLow;
+        let (high, high_sha) = project.then(|| file("high_poly")).transpose()?.unzip();
+        let (cage, cage_sha) = if project && r.get("cage").is_some() {
             if r["cage"]["source"] != "low_poly"
                 || r["cage"]["topology_hash"] != r["low_poly"]["topology_hash"]
             {
@@ -146,7 +156,11 @@ pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) 
         } else {
             None
         };
-        for (name, key) in [(&high, "high_poly"), (&low, "low_poly")] {
+        for (name, key) in high
+            .iter()
+            .map(|h| (h, "high_poly"))
+            .chain([(&low, "low_poly")])
+        {
             let bytes = fs::read(root.join(name)).map_err(input_error)?;
             if sha(&bytes) != inputs[&root.join(name)] {
                 return Err(bad());
@@ -157,15 +171,17 @@ pub fn parse(root: &Path, bytes: &[u8], inputs: &mut BTreeMap<PathBuf, String>) 
             }
         }
         pairs.push(Pair {
+            mode: s.mode,
             id: s.id,
             set: s.set,
             uv_channel: s.uv_channel,
             uv_proof: s.uv_proof,
+            source_attributes: s.source_attributes,
             high,
             low,
             cage,
             transform,
-            high_sha256: Some(high_sha),
+            high_sha256: high_sha,
             low_sha256: Some(low_sha),
             cage_sha256: cage_sha,
             materials: serde_json::from_value(r["material_slots"].clone()).map_err(|_| bad())?,
@@ -187,7 +203,8 @@ fn identities(bytes: &[u8]) -> Result<(String, String)> {
         let mut fields = s.split('#').next().unwrap().split_whitespace();
         match fields.next() {
             Some("v") => {
-                for c in fields {
+                // RGB extensions are attributes. Geometry identity covers XYZ only.
+                for c in fields.take(3) {
                     let x = c.parse::<f64>().map_err(|_| bad())?;
                     if !x.is_finite() {
                         return Err(bad());
@@ -262,7 +279,73 @@ fn verified_handoff() {
     let flag = AtomicBool::new(false);
     let r = job("plan", q, &root, &flag);
     assert_eq!(r.0, 0, "{}", r.1);
+    let mut stale = h.clone();
+    stale["pairs"][0]["low_poly"]["geometry_hash"] = "stale".into();
+    fs::write(root.join("provider.json"), stale.to_string()).unwrap();
+    assert_eq!(job("plan", q, &root, &flag).0, 3);
+    fs::write(root.join("provider.json"), h.to_string()).unwrap();
+    let mut bound = input.clone();
+    bound["pairs"][0]["source_attributes"] = json!({"steel":{"id":[42,77,99],"opacity":0.5}});
+    fs::write(root.join("bake_input.json"), bound.to_string()).unwrap();
+    let mut transfer: Value = serde_json::from_slice(q).unwrap();
+    transfer["output_dir"] = json!("out/bound");
+    transfer["params"]["maps"] = json!(["normal_ws", "id", "opacity", "position"]);
+    transfer["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("outputs");
+    let r = job("run", &serde_json::to_vec(&transfer).unwrap(), &root, &flag);
+    assert_eq!(r.0, 0, "{}", r.1);
+    let check = json!({"interface_version":1,"request_id":"bound","inputs":{"result":"out/bound/keel_result.json"},"params":{}});
+    let r = job("check", &serde_json::to_vec(&check).unwrap(), &root, &flag);
+    assert_eq!(r.1["result"]["files_checked"], 4, "{}", r.1);
+    // In a mixed handoff, match by pair ID and validate just the selected payloads.
+    let mut mixed = h.clone();
+    let mut second = h["pairs"][0].clone();
+    second["pair_id"] = json!("direct");
+    second["high_poly"]["path"] = json!("deliberately-absent.obj");
+    second["extensions"]["transform"]["translation"] = json!([0, 0.01, 0]);
+    mixed["pairs"].as_array_mut().unwrap().push(second);
+    let mut selection = bound.clone();
+    selection["pairs"][0]["mode"] = json!("high_to_low");
+    let mut direct = selection["pairs"][0].clone();
+    direct["id"] = json!("direct");
+    direct["mode"] = json!("lod0");
+    direct["set"] = json!("sheet");
+    selection["pairs"].as_array_mut().unwrap().insert(0, direct);
+    fs::write(root.join("provider.json"), mixed.to_string()).unwrap();
+    fs::write(root.join("bake_input.json"), selection.to_string()).unwrap();
+    transfer["params"]["mode"] = json!("mixed");
+    transfer["params"]["resolution_px"] = json!([64, 64]);
+    transfer["params"]["padding_px"] = json!(3);
+    transfer["output_dir"] = json!("out/mixed");
+    let r = job("run", &serde_json::to_vec(&transfer).unwrap(), &root, &flag);
+    assert_eq!(r.0, 0, "{}", r.1);
+    assert_eq!(
+        r.1["result"]["mode_counts"],
+        json!({"lod0":1,"high_to_low":1})
+    );
+    let mut audit = check.clone();
+    audit["inputs"]["result"] = json!("out/mixed/keel_result.json");
+    let r = job("check", &serde_json::to_vec(&audit).unwrap(), &root, &flag);
+    assert_eq!(r.1["result"]["files_checked"], 8, "{}", r.1);
+    fs::write(root.join("bake_input.json"), bound.to_string()).unwrap();
+    fs::write(root.join("provider.json"), h.to_string()).unwrap();
+    // A self-bake must not open or validate the optional High or cage payload.
+    fs::remove_file(root.join("high.obj")).unwrap();
+    let mut low_job: Value = serde_json::from_slice(q).unwrap();
+    let p = &mut low_job["params"];
+    p["mode"] = json!("lod0");
+    p["maps"] = json!(["normal_os"]);
+    for key in ["front_m", "rear_m", "outputs"] {
+        p.as_object_mut().unwrap().remove(key);
+    }
+    let low_job = serde_json::to_vec(&low_job).unwrap();
+    let r = job("plan", &low_job, &root, &flag);
+    assert_eq!(r.0, 0, "{}", r.1);
+    assert_eq!(r.1["result"]["inputs"].as_array().unwrap().len(), 3);
+    assert_eq!(r.1["result"]["high_triangles"], 0);
     h["pairs"][0]["low_poly"]["geometry_hash"] = "stale".into();
     fs::write(root.join("provider.json"), h.to_string()).unwrap();
-    assert_eq!(job("plan", q, &root, &flag).0, 3);
+    assert_eq!(job("plan", &low_job, &root, &flag).0, 3);
 }

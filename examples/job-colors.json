@@ -1,0 +1,5 @@
+{
+  "interface_version":1, "request_id":"colors", "inputs":{"asset":"colors.json"}, "output_dir":"out/colors",
+  "params":{"mode":"lod0","maps":["id"],"id_source":"vertex_color","resolution_px":[64,64],
+    "samples_per_axis":2,"padding_px":4,"bit_depth":16}
+}

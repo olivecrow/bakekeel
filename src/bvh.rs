@@ -42,18 +42,40 @@ pub struct Tree<'a> {
 }
 #[derive(Clone, Copy)]
 pub struct Hit {
+    pub attributes: crate::mesh::Attributes,
+    pub index: usize,
+    pub uv: glam::Vec2,
     pub distance: f32,
     pub point: Vec3,
     pub normal: Vec3,
+    pub mapped: Vec3,
     pub group: usize,
     pub back: bool,
     patch: usize,
 }
+impl Hit {
+    pub fn on_surface(point: Vec3, normal: Vec3, group: u32) -> Self {
+        Self {
+            point,
+            normal,
+            attributes: Default::default(),
+            index: 0,
+            uv: glam::Vec2::ZERO,
+            mapped: normal,
+            group: group as usize,
+            distance: 0.,
+            back: false,
+            patch: usize::MAX,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Mode {
     Primary,
     Secondary,
     Exit(usize),
+    Inward,
 }
 
 // Conservative normal bounds for backface rejection. Summarize every
@@ -178,6 +200,13 @@ impl<'a> Tree<'a> {
     }
 
     #[inline]
+    pub fn vertex_color(&self, h: Hit) -> Vec3 {
+        self.mesh.vertex_color(h.index, h.uv)
+    }
+    pub fn inward_distance(&self, origin: Vec3, dir: Vec3, min: f32, max: f32) -> Option<f32> {
+        self.intersection(origin, dir, min, max, Mode::Inward)
+            .map(|x| x.3)
+    }
     pub fn distance(&self, origin: Vec3, dir: Vec3, min: f32, limit: f32) -> f32 {
         self.intersection(origin, dir, min, limit, Mode::Secondary)
             .map_or(limit, |x| x.3)
@@ -216,6 +245,7 @@ impl<'a> Tree<'a> {
                 if det == 0.
                     || match mode {
                         Mode::Secondary => det < 0.,
+                        Mode::Inward => det > 0.,
                         Mode::Exit(g) => g != t.group || det > 0.,
                         _ => false,
                     }
@@ -251,15 +281,27 @@ impl<'a> Tree<'a> {
     pub fn trace(&self, origin: Vec3, dir: Vec3, min: f32, limit: f32, mode: Mode) -> Option<Hit> {
         self.intersection(origin, dir, min, limit, mode)
             .map(|(j, u, v, distance, back)| {
-                let f = &self.mesh.faces[self.tri[j].index];
-                let [a, b, c] = f.n;
+                let id = self.tri[j].index;
+                let f = &self.mesh.faces[id];
+                let interpolate =
+                    |[a, b, c]: [Vec3; 3]| (a + (b - a) * u + (c - a) * v).normalize();
+                let normal = interpolate(f.n);
+                let mapped = if matches!(mode, Mode::Primary) && !self.mesh.adjusted.is_empty() {
+                    interpolate(self.mesh.adjusted[id])
+                } else {
+                    normal
+                };
                 Hit {
+                    attributes: f.attributes,
+                    index: id,
+                    uv: glam::Vec2::new(u, v),
                     point: origin + dir * distance,
                     distance,
                     back,
                     group: f.group as usize,
                     patch: j / PATCH,
-                    normal: (a + (b - a) * u + (c - a) * v).normalize(),
+                    normal,
+                    mapped,
                 }
             })
     }
@@ -292,10 +334,15 @@ impl Tree<'_> {
             f: t.f.to_array(),
         })
     }
-    pub(crate) fn gpu_normals(&self) -> impl Iterator<Item = [[f32; 3]; 3]> {
-        self.tri
-            .iter()
-            .map(|t| self.mesh.faces[t.index].n.map(|n| n.to_array()))
+    pub(crate) fn gpu_normals(&self, adjusted: bool) -> impl Iterator<Item = [[f32; 3]; 3]> {
+        self.tri.iter().map(move |t| {
+            let values = if adjusted {
+                self.mesh.adjusted[t.index]
+            } else {
+                self.mesh.faces[t.index].n
+            };
+            values.map(|n| n.to_array())
+        })
     }
     pub(crate) fn gpu_patches(&self) -> impl ExactSizeIterator<Item = crate::gpu::Patch> {
         self.patches.iter().map(|p| crate::gpu::Patch {

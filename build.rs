@@ -1,10 +1,25 @@
+#[cfg(all(windows, feature = "gpu"))]
+const PASSES: [&str; 7] = [
+    "begin",
+    "seed",
+    "product",
+    "alpha",
+    "residual",
+    "beta",
+    "direction",
+];
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(bake_gpu)");
     println!("cargo::rustc-check-cfg=cfg(bake_dxr)");
     println!("cargo::rerun-if-changed=src/gpu/bake.hlsl");
+    println!("cargo::rerun-if-changed=src/gpu/relief.hlsl");
     #[cfg(all(windows, feature = "gpu"))]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        compile();
+        compile("bake", "bake", "bake");
+        for entry in PASSES {
+            compile("relief", entry, &format!("relief_{entry}"));
+        }
         println!("cargo::rustc-cfg=bake_gpu");
         #[cfg(feature = "dxr")]
         compile_dxr();
@@ -14,27 +29,29 @@ fn main() {
 // Compile the compute shader once on a Windows build host. Neither a shader
 // compiler nor an initialized GPU is needed for CLI discovery or CPU jobs.
 #[cfg(all(windows, feature = "gpu"))]
-fn compile() {
+fn compile(file: &str, entry: &str, output: &str) {
     use std::{path::PathBuf, slice};
     use windows::{
         Win32::Graphics::Direct3D::{Fxc::*, ID3DBlob},
-        core::s,
+        core::{PCSTR, s},
     };
     fn bytes(blob: &ID3DBlob) -> &[u8] {
         // SAFETY: The blob owns its byte range for the lifetime of this borrow.
         unsafe { slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
     }
-    let source = std::fs::read("src/gpu/bake.hlsl").unwrap();
+    let source = std::fs::read(format!("src/gpu/{file}.hlsl")).unwrap();
+    let file_name = std::ffi::CString::new(format!("{file}.hlsl")).unwrap();
+    let function = std::ffi::CString::new(entry).unwrap();
     let (mut code, mut errors) = (None, None);
     // SAFETY: Source and output slots stay valid throughout this synchronous call.
     let status = unsafe {
         D3DCompile(
             source.as_ptr().cast(),
             source.len(),
-            s!("bake.hlsl"),
+            PCSTR::from_raw(file_name.as_ptr().cast()),
             None,
             None,
-            s!("bake"),
+            PCSTR::from_raw(function.as_ptr().cast()),
             s!("cs_5_0"),
             D3DCOMPILE_IEEE_STRICTNESS
                 | D3DCOMPILE_OPTIMIZATION_LEVEL3
@@ -50,7 +67,7 @@ fn compile() {
     }
     status.expect("Could not compile BakeKeel shader");
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    std::fs::write(dir.join("bake.cso"), bytes(&code.unwrap())).unwrap();
+    std::fs::write(dir.join(format!("{output}.cso")), bytes(&code.unwrap())).unwrap();
 }
 
 // SDK tools are often installed outside PATH. Never require a compiler on
@@ -107,27 +124,33 @@ fn compile_dxr() {
         return;
     };
     println!("cargo::rerun-if-changed={}", dxc.display());
-    let shader = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("bake.dxil");
-    let status = Command::new(&dxc)
-        .args([
-            "-T",
-            "cs_6_5",
-            "-E",
-            "bake",
-            "-O3",
-            "-Gis",
-            "-WX",
-            "-D",
-            "BAKE_DXR=1",
-            "src/gpu/bake.hlsl",
-            "-Fo",
-        ])
-        .arg(shader)
-        .status()
-        .unwrap_or_else(|e| panic!("Could not run {}: {e}", dxc.display()));
-    assert!(
-        status.success(),
-        "Could not compile the DXR shader. Select a recent dxc.exe with BAKEKEEL_DXC or build with --no-default-features --features gpu."
-    );
+    let compile = |file: &str, entry: &str, output: &str| {
+        let shader = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("{output}.dxil"));
+        let status = Command::new(&dxc)
+            .args([
+                "-T",
+                "cs_6_5",
+                "-E",
+                entry,
+                "-O3",
+                "-Gis",
+                "-WX",
+                "-D",
+                "BAKE_DXR=1",
+                &format!("src/gpu/{file}.hlsl"),
+                "-Fo",
+            ])
+            .arg(shader)
+            .status()
+            .unwrap_or_else(|e| panic!("Could not run {}: {e}", dxc.display()));
+        assert!(
+            status.success(),
+            "Could not compile the DXR shader. Select a recent dxc.exe with BAKEKEEL_DXC or build with --no-default-features --features gpu."
+        );
+    };
+    compile("bake", "bake", "bake");
+    for entry in PASSES {
+        compile("relief", entry, &format!("relief_{entry}"));
+    }
     println!("cargo::rustc-cfg=bake_dxr");
 }

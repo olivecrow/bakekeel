@@ -96,14 +96,35 @@ fn discovery_and_recovery() {
     let (d, _, mut q) = setup();
     let r = command(d.path(), &["describe", "--json"], "", 0);
     assert_eq!(r["operations"], json!(["plan", "run", "check"]));
-    let maps = json!(["normal_ts", "normal_os", "ao", "curvature", "thickness"]);
+    let maps = json!([
+        "normal_ts",
+        "normal_os",
+        "ao",
+        "curvature",
+        "thickness",
+        "normal_ws",
+        "id",
+        "position",
+        "height",
+        "bent_normal",
+        "opacity"
+    ]);
     assert_eq!(r["maps"], maps);
+    assert_eq!(
+        r["map_options"]["source_attributes"],
+        json!(["id", "opacity"])
+    );
+    assert_eq!(
+        r["map_options"]["id_source"],
+        json!(["material", "pair", "mesh", "group", "vertex_color"])
+    );
+    assert_eq!(r["modes"], json!(["high_to_low", "lod0", "mixed"]));
     assert_eq!(r["release_tag"], json!(option_env!("KEEL_RELEASE_TAG")));
     for op in ["plan", "run", "check"] {
         let r = command(d.path(), &["describe", op, "--schema", "--json"], "", 0);
         let defs = &r["request_schema"]["$defs"];
         assert_eq!(defs["Map"]["enum"], maps);
-        assert_eq!(defs["Params"]["properties"]["maps"]["maxItems"], 5);
+        assert_eq!(defs["Params"]["properties"]["maps"]["maxItems"], 11);
         for channel in ["normal_os.r", "normal_os.g", "normal_os.b"] {
             assert!(
                 defs["Source"]["enum"]
@@ -1151,3 +1172,201 @@ fn gpu_full_16_bit_packed_job_across_sets() {
     let old = cli(&d, "check", &verify("gpu"), 0);
     assert!(old["result"].get("gpu_api").is_none());
 }
+
+// A 100 x 100 x 10 mm plate. Six disjoint UV charts share one closed shell.
+fn charted_plate() -> String {
+    let mut data = HIGH.split_once("f 1 2 3").unwrap().0.to_string();
+    for (i, side) in [
+        [1, 2, 3, 4],
+        [5, 8, 7, 6],
+        [1, 5, 6, 2],
+        [2, 6, 7, 3],
+        [3, 7, 8, 4],
+        [4, 8, 5, 1],
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (u, v) in [(4, 4), (28, 4), (28, 28), (4, 28)] {
+            let x = (32 * (i % 3) + u) as f32 / 96.;
+            let y = (32 * (i / 3) + v) as f32 / 64.;
+            data.push_str(&format!("vt {x} {y}\n"));
+        }
+        for idx in [[0, 1, 2], [0, 2, 3]] {
+            data.push('f');
+            for j in idx {
+                data.push_str(&format!(" {}/{}", side[j], i * 4 + j + 1));
+            }
+            data.push('\n');
+        }
+    }
+    data
+}
+
+fn direct_setup() -> (TempDir, Value, Value) {
+    let (d, mut a, mut q) = setup();
+    a["pairs"][0].as_object_mut().unwrap().remove("high");
+    asset(&d, &a);
+    fs::remove_file(d.path().join("high.obj")).unwrap();
+    q["params"]["mode"] = json!("lod0");
+    q["params"].as_object_mut().unwrap().remove("front_m");
+    q["params"].as_object_mut().unwrap().remove("rear_m");
+    (d, a, q)
+}
+
+#[test]
+fn lod0_is_explicit_and_requires_only_low() {
+    let (d, a, mut q) = direct_setup();
+    assert_eq!(
+        cli(&d, "check", &q, 3)["diagnostics"][0]["code"],
+        "OPEN_SHELL"
+    );
+    basic(&mut q, json!(["normal_ts", "normal_os", "ao", "curvature"]));
+    let original = cli(&d, "plan", &q, 0);
+    let r = &original["result"];
+    assert_eq!(r["high_triangles"], 0);
+    assert_eq!(r["low_triangles"], 2);
+    assert_eq!(r["mode"], "lod0");
+    assert_eq!(r["inputs"].as_array().unwrap().len(), 2);
+    assert_eq!(cli(&d, "check", &q, 0)["result"]["mode"], "lod0");
+    let mut preview = q.clone();
+    preview["dry_run"] = json!(true);
+    assert_eq!(cli(&d, "run", &preview, 0)["result"]["mode"], "lod0");
+    assert!(!d.path().join("out").exists());
+    for name in ["high", "high_sha256", "cage", "cage_sha256"] {
+        let mut conflicting = a.clone();
+        conflicting["pairs"][0][name] = json!("stale.obj");
+        asset(&d, &conflicting);
+        assert_eq!(
+            cli(&d, "run", &q, 2)["error"]["code"],
+            if name == "cage_sha256" {
+                "PAIR"
+            } else {
+                "LOD0_INPUT"
+            }
+        );
+    }
+    asset(&d, &a);
+    q["params"]["front_m"] = json!(0.1);
+    assert_eq!(cli(&d, "run", &q, 2)["error"]["code"], "INVALID_PARAMS");
+    q["params"]["rear_m"] = json!(0.1);
+    q["params"].as_object_mut().unwrap().remove("mode");
+    assert_eq!(cli(&d, "plan", &q, 2)["error"]["code"], "MISSING_HIGH");
+    assert!(!d.path().join("out").exists());
+}
+
+fn lod0_plate_jobs(gpu: bool) {
+    // The direct normal path has neither primary nor secondary rays.
+    let (flat, _, mut normals) = direct_setup();
+    basic(&mut normals, json!(["normal_ts", "normal_os"]));
+    if gpu {
+        normals["params"]["backend"] = json!("gpu");
+    }
+    bake(&flat, &mut normals, "direct");
+    for (name, rgb) in [
+        ("normal_ts", [128, 128, 255]),
+        ("normal_os", [128, 255, 128]),
+    ] {
+        assert!(
+            read(&flat, &format!("direct/metal/{name}.png"))
+                .chunks_exact(3)
+                .any(|p| p == rgb)
+        );
+    }
+
+    let (d, mut a, mut q) = direct_setup();
+    fs::write(d.path().join("low.obj"), charted_plate()).unwrap();
+    let mut second = a["pairs"][0].clone();
+    second["set"] = json!("cover");
+    second["id"] = json!("other");
+    second["transform"] = json!([[-1, 0, 0, 0], [0, 1, 0, 0.013], [0, 0, 1, 0], [0, 0, 0, 1]]);
+    a["pairs"].as_array_mut().unwrap().push(second);
+    asset(&d, &a);
+    q["params"]["resolution_px"] = json!([96, 64]);
+    q["params"]["ao_rays"] = json!(16);
+    basic(
+        &mut q,
+        json!(["normal_ts", "normal_os", "ao", "curvature", "thickness"]),
+    );
+    for bits in [8, 16] {
+        q["params"]["bit_depth"] = json!(bits);
+        let dir = format!("cpu{bits}");
+        q["params"]["backend"] = json!("cpu");
+        bake(&d, &mut q, &dir);
+        let manifest: Value = serde_json::from_slice(
+            &fs::read(d.path().join(format!("{dir}/bake_result.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["params"]["mode"], "lod0");
+        assert_eq!(manifest["input_sha256"].as_object().unwrap().len(), 2);
+        let file = |set: &str, name: &str| read(&d, &format!("{dir}/{set}/{name}.png"));
+        let sample = |data: &[u8], n: usize| -> f32 {
+            if bits == 8 {
+                data[n] as f32 / 255.
+            } else {
+                u16::from_be_bytes([data[n * 2], data[n * 2 + 1]]) as f32 / 65535.
+            }
+        };
+        let top = 47 * 96 + 16;
+        let bottom = top + 32;
+        for set in ["cover", "metal"] {
+            let thickness = file(set, "thickness");
+            let ts = file(set, "normal_ts");
+            let os = file(set, "normal_os");
+            for i in [top, bottom] {
+                assert!((sample(&thickness, i) - 0.5).abs() < 0.003);
+                assert!(
+                    (sample(&ts, 3 * i) - 0.5).abs() < 0.003
+                        && (sample(&ts, 3 * i + 1) - 0.5).abs() < 0.003
+                );
+                assert!(sample(&ts, 3 * i + 2) > 0.99);
+            }
+            assert!(sample(&os, 3 * top + 1) > 0.99 && sample(&os, 3 * bottom + 1) < 0.01);
+        }
+        assert!(sample(&file("metal", "ao"), top) < 0.8);
+        assert!(sample(&file("cover", "ao"), top) > 0.99);
+        let mut verify = verify(&dir);
+        verify["inputs"]["result"] = json!(format!("{dir}/keel_result.json"));
+        assert_eq!(cli(&d, "check", &verify, 0)["result"]["files_checked"], 10);
+        if gpu {
+            let other = format!("gpu{bits}");
+            q["params"]["backend"] = json!("gpu");
+            bake(&d, &mut q, &other);
+            for f in manifest["outputs"].as_array().unwrap() {
+                let path = f["path"].as_str().unwrap();
+                assert_eq!(
+                    read(&d, &format!("{other}/{path}")),
+                    read(&d, &format!("{dir}/{path}")),
+                    "{bits} {path}"
+                );
+            }
+        }
+        let path = d.path().join(format!("{dir}/keel_result.json"));
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        doc["result"]["mode"] = json!("high_to_low");
+        fs::write(path, doc.to_string()).unwrap();
+        assert_eq!(
+            cli(&d, "check", &verify, 3)["diagnostics"][0]["code"],
+            "INVALID_RESULT"
+        );
+    }
+}
+#[test]
+fn lod0_closed_shells_cross_uv_seams_and_sets() {
+    lod0_plate_jobs(false)
+}
+#[cfg(bake_gpu)]
+#[test]
+#[ignore = "requires hardware D3D11 or DXR"]
+fn lod0_gpu_matches_cpu() {
+    lod0_plate_jobs(true)
+}
+
+#[path = "jobs/quality.rs"]
+mod quality;
+
+#[path = "jobs/maps.rs"]
+mod maps;
+
+#[path = "jobs/relief.rs"]
+mod relief;

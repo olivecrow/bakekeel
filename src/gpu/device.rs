@@ -87,6 +87,13 @@ impl Compute {
             Self::Dxr(_) => (),
         }
     }
+    pub fn trim(&self) {
+        match self {
+            Self::D3d11(device, _) => device.trim(),
+            #[cfg(bake_dxr)]
+            Self::Dxr(_) => (),
+        }
+    }
     pub fn clear(&mut self) {
         match self {
             Self::D3d11(device, _) => device.clear(),

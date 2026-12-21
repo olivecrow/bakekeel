@@ -1,0 +1,8 @@
+{
+  "schema_version":1, "unit":"m", "up":"+Y", "forward":"+Z", "handedness":"RH",
+  "pairs":[
+    {"id":"plate","set":"base","mode":"high_to_low","high":"high.obj","low":"low.obj","uv_channel":"uv0","materials":["steel"]},
+    {"id":"canopy","set":"roof","mode":"lod0","low":"low.obj","uv_channel":"uv0","materials":["steel"],
+     "transform":[[1,0,0,0.05],[0,-1,0,0.011],[0,0,1,0],[0,0,0,1]]}
+  ]
+}

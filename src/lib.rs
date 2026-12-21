@@ -10,6 +10,8 @@ mod image;
 mod mesh;
 mod model;
 mod provider;
+mod quality;
+pub use quality::*;
 mod render;
 mod schema;
 mod world;
@@ -141,20 +143,47 @@ struct Manifest {
     asset: PathBuf,
     input_sha256: BTreeMap<PathBuf, String>,
     pair_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pair_modes: BTreeMap<String, PairMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    id_palette: mesh::Palette,
     sets: BTreeMap<String, Vec<String>>,
     params: Params,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    position_bounds_m: Option<[[f32; 3]; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_api: Option<GpuApi>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_fallback: Option<DxrFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relief_analysis: Option<mesh::relief::Analysis>,
     coverage: BTreeMap<String, Coverage>,
     outputs: Vec<FileRecord>,
     timings_ms: BTreeMap<String, f64>,
 }
+fn mode_counts(modes: &BTreeMap<String, PairMode>) -> Value {
+    if modes.is_empty() {
+        return Value::Null;
+    }
+    let lod0 = modes.values().filter(|m| **m == PairMode::Lod0).count();
+    json!({"lod0":lod0,"high_to_low":modes.len()-lod0})
+}
+fn report_modes(result: &mut Value, modes: &BTreeMap<String, PairMode>) {
+    if !modes.is_empty() {
+        result["mode_counts"] = mode_counts(modes);
+    }
+}
 impl Manifest {
-    fn gpu_report(&self, result: &mut Value) {
+    fn execution_report(&self, result: &mut Value) {
+        report_modes(result, &self.pair_modes);
+        if let Some(bounds) = self.position_bounds_m {
+            result["position_bounds_m"] = json!(bounds);
+        }
+        if let Some(analysis) = &self.relief_analysis {
+            result["relief_analysis"] = json!(analysis);
+        }
         if let Some(name) = &self.gpu_device {
             result["gpu_device"] = json!(name);
         }
@@ -297,6 +326,23 @@ fn verify_inputs(inputs: &BTreeMap<PathBuf, String>, cancel: &AtomicBool) -> Res
 }
 const BAKE_MANIFEST: &str = "bake_result.json";
 const KEEL_MANIFEST: &str = "keel_result.json";
+fn sampling_diagnostics(result: &Value) -> Value {
+    let empty = result["coverage_totals"]["inward_empty_samples"]
+        .as_u64()
+        .unwrap_or_else(|| {
+            result["coverage"]
+                .as_object()
+                .into_iter()
+                .flat_map(|sets| sets.values())
+                .filter_map(|c| c["inward_empty_samples"].as_u64())
+                .fold(0, u64::saturating_add)
+        });
+    if empty > 0 {
+        json!([{"severity":"warning","code":"INWARD_EMPTY","message":format!("{empty} covered samples had no inward hit. Zero is not a measured thickness. See first_inward_empty in each set.")}])
+    } else {
+        json!([])
+    }
+}
 fn complete_record(m: &Manifest, bytes: &[u8], result: &Value) -> Value {
     let mut artifacts = Vec::with_capacity(m.outputs.len() + 1);
     for f in &m.outputs {
@@ -306,7 +352,7 @@ fn complete_record(m: &Manifest, bytes: &[u8], result: &Value) -> Value {
         json!({"kind":"bake_result","path":BAKE_MANIFEST,"bytes":bytes.len(),"sha256":sha(bytes)}),
     );
     json!({"interface_version":1,"tool":"bakekeel","version":m.version,"operation":"run",
-        "request_id":m.request_id,"complete":true,"passed":true,"diagnostics":[],"artifacts":artifacts,"result":result})
+        "request_id":m.request_id,"complete":true,"passed":true,"diagnostics":sampling_diagnostics(result),"artifacts":artifacts,"result":result})
 }
 fn write_record(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
@@ -332,9 +378,13 @@ fn coverage_reply(mut result: Value, all: &BTreeMap<String, Coverage>) -> Value 
         sum.uncovered_pixels += c.uncovered_pixels;
         sum.covered_samples += c.covered_samples;
         sum.misses += c.misses;
+        sum.opacity_misses += c.opacity_misses;
         sum.wrong_hits += c.wrong_hits;
         sum.backfaces += c.backfaces;
         sum.missing_exits += c.missing_exits;
+        sum.inward_misses += c.inward_misses;
+        sum.inward_empty_samples += c.inward_empty_samples;
+        sum.inward_rays += c.inward_rays;
     }
     // If projection stopped on a later set, keep that set in the sample.
     let failed = all.iter().find(|(_, c)| !c.passed());
@@ -378,6 +428,7 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
     } else {
         (document, raw, None)
     };
+    Params::require_projection(&record["params"]).map_err(|_| bad())?;
     let m: Manifest = serde_json::from_value(record).map_err(|_| bad())?;
     if let Some(doc) = wrapper {
         let report = &doc["result"];
@@ -397,9 +448,30 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
                 .map_or(m.params.backend != Backend::Cpu, |v| {
                     *v != json!(m.params.backend)
                 })
+            || report
+                .get("mode")
+                .map_or(m.params.mode != BakeMode::HighToLow, |v| {
+                    *v != json!(m.params.mode)
+                })
+            || report
+                .get("relief_bands")
+                .map_or(!m.params.relief_bands.is_empty(), |v| {
+                    m.params.relief_bands.is_empty() || *v != json!(m.params.relief_bands)
+                })
+            || serde_json::from_value::<Option<[[f32; 3]; 2]>>(report["position_bounds_m"].clone())
+                .map_err(|_| bad())?
+                != m.position_bounds_m
+            || report["mode_counts"] != mode_counts(&m.pair_modes)
+            || !m.params.matches_quality(&report["quality"])
+            || report["bent_space"] != json!(m.params.effective_bent_space())
+            || report["opacity_source"] != json!(m.params.effective_opacity())
+            || serde_json::from_value::<Option<f32>>(report["height_range_m"].clone())
+                .map_err(|_| bad())?
+                != m.params.height_range_m
             || report["gpu_device"] != json!(m.gpu_device)
             || report["gpu_api"] != json!(m.gpu_api)
             || report["gpu_fallback"] != json!(m.gpu_fallback)
+            || report["relief_analysis"] != json!(m.relief_analysis)
             || report["coverage"] != json!(m.coverage)
         {
             return Err(bad());
@@ -409,6 +481,9 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         || m.tool != "bakekeel"
         || m.request_id.is_empty()
         || !m.valid_gpu()
+        || m.relief_analysis.as_ref().is_some_and(|a| {
+            !a.valid(m.pair_ids.len(), &m.params) || !m.timings_ms.contains_key("relief")
+        })
         || m.asset.is_absolute()
         || m.timings_ms.is_empty()
         || m.timings_ms.values().any(|t| *t < 0.)
@@ -433,6 +508,9 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         return Err(reject("INPUT_DRIFT", "Source list or digest changed"));
     }
     if m.pair_ids != scene.ids
+        || m.position_bounds_m != scene.position_bounds(&m.params)
+        || m.pair_modes != scene.pair_modes
+        || m.id_palette != scene.palette
         || m.sets != set_ids(&scene)
         || m.coverage.len() != m.sets.len()
         || m.outputs.len() != m.sets.len() * layouts.len()
@@ -446,9 +524,12 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
         cancelled(cancel)?;
         let c = m.coverage.get(set).ok_or_else(bad)?;
         if !c.passed()
+            || c.opacity_misses >= c.covered_samples
+            || c.opacity_misses > 0 && (!m.params.projection_mask() || m.params.maps.len() != 1)
             || c.covered_pixels.checked_add(c.uncovered_pixels) != Some(w as u64 * h as u64)
             || c.covered_samples < c.covered_pixels
             || c.covered_samples > c.covered_pixels * (m.params.samples_per_axis as u64).pow(2)
+            || !c.valid_inward(m.params.thickness_rays.unwrap_or(0), w, h)
         {
             return Err(bad());
         }
@@ -460,8 +541,9 @@ fn check_result(path: &Path, cancel: &AtomicBool) -> Result<Value> {
             verify_png(base, f, &m.params, false, cancel)?;
         }
     }
-    let mut result = json!({"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
-    m.gpu_report(&mut result);
+    let mut result = json!({"mode":m.params.mode,"backend":m.params.backend, "bit_depth":m.params.bit_depth,"files_checked":m.outputs.len(),"sets":m.sets.len(),"pairs":m.pair_ids.len()});
+    m.params.report_settings(&mut result);
+    m.execution_report(&mut result);
     Ok(coverage_reply(result, &m.coverage))
 }
 fn relative(inputs: &BTreeMap<PathBuf, String>, root: &Path) -> Result<BTreeMap<PathBuf, String>> {
@@ -511,33 +593,76 @@ fn publish(
             .ok_or_else(|| invalid("OUTPUT_DIR", "Invalid root"))?,
         input_sha256: relative(&scene.inputs, &root)?,
         pair_ids: scene.ids.clone(),
+        pair_modes: scene.pair_modes.clone(),
+        id_palette: scene.palette.clone(),
         sets: set_ids(scene),
         params: params.clone(),
+        position_bounds_m: scene.position_bounds(params),
         gpu_device: None,
         gpu_api: None,
         gpu_fallback: None,
+        relief_analysis: None,
         coverage: BTreeMap::new(),
         outputs: vec![],
         timings_ms: BTreeMap::new(),
     };
-    let build = || {
-        world::World::new(
-            &scene.high,
-            params
-                .ao_distance_m
-                .filter(|_| params.maps.contains(&Map::Ao)),
-        )
-    };
     #[cfg(bake_gpu)]
     let mut baker = run.baker;
     #[cfg(bake_gpu)]
-    let tracer = if params.backend == Backend::Gpu {
-        // On a cold call the device can start alongside the CPU hierarchy build.
-        let ao = params.maps.contains(&Map::Ao);
-        let cached = baker
+    let ao = params.maps.contains(&Map::Ao);
+    #[cfg(bake_gpu)]
+    let mut cached = if params.backend == Backend::Gpu {
+        baker
             .as_mut()
             .and_then(|b| b.device.take())
-            .filter(|d| d.supports(ao));
+            .filter(|d| d.supports(ao))
+    } else {
+        None
+    };
+    if params.adjusts_normals() {
+        let t = Instant::now();
+        m.relief_analysis = Some(mesh::relief::prepare(
+            scene,
+            params,
+            cancel,
+            #[cfg(bake_gpu)]
+            &mut cached,
+            #[cfg(bake_gpu)]
+            &mut m.timings_ms,
+        )?);
+        // Account for device startup separately even when the filter was
+        // the first consumer of the shared bake device.
+        let init = m.timings_ms.get("gpu_init").copied().unwrap_or_default();
+        m.timings_ms.insert("relief".into(), (ms(t) - init).max(0.));
+    }
+    // Skip acceleration structures for direct LOD0 attributes.
+    if params.mode == BakeMode::Lod0
+        && params.id_source != Some(IdSource::VertexColor)
+        && params.maps.iter().all(|m| {
+            matches!(
+                m,
+                Map::NormalTs
+                    | Map::NormalOs
+                    | Map::NormalWs
+                    | Map::Id
+                    | Map::Position
+                    | Map::Opacity
+            )
+        })
+    {
+        scene.sources.clear();
+    }
+    let build = || {
+        world::World::new(
+            &scene.sources,
+            params
+                .ao_distance_m
+                .filter(|_| params.mode != BakeMode::Lod0 && params.maps.contains(&Map::Ao)),
+        )
+    };
+    #[cfg(bake_gpu)]
+    let tracer = if params.backend == Backend::Gpu {
+        // If analysis did not open a device, overlap startup and hierarchy construction.
         let (trees, compute) = if let Some(device) = cached {
             (build(), device)
         } else {
@@ -557,7 +682,7 @@ fn publish(
         // The device now owns the packed hierarchy. Release its host copies
         // before allocating the full texture or any staging buffers.
         drop(trees);
-        drop(std::mem::take(&mut scene.high));
+        drop(std::mem::take(&mut scene.sources));
         render::Tracer::Gpu(session)
     } else {
         render::Tracer::Cpu(build())
@@ -568,12 +693,32 @@ fn publish(
 
     for (set, mut faces) in std::mem::take(&mut scene.sets) {
         let t = Instant::now();
-        let image = render::render(&mut faces, &tracer, &scene.normal_to_object, params, cancel)?;
+        let image = render::render(
+            &mut faces,
+            &tracer,
+            &scene.normal_to_object,
+            m.position_bounds_m,
+            params,
+            cancel,
+        )
+        .map_err(|mut e| {
+            if e.exit == 3 {
+                e.message = format!("Set {set}: {}", e.message);
+            }
+            e
+        })?;
         drop(faces);
         m.timings_ms.insert(format!("{set}/render"), ms(t));
         m.coverage.insert(set.clone(), image.coverage.clone());
         if !image.coverage.passed() {
-            let mut e = reject("COVERAGE", format!("Incomplete projection in {set}"));
+            let detail = match &image.coverage.first_failure {
+                Some(f) => format!(
+                    "{} in {set}, pair {}, pixel ({},{})",
+                    f.reason, m.pair_ids[f.pair_index], f.x, f.y
+                ),
+                None => format!("Incomplete projection in {set}"),
+            };
+            let mut e = reject("COVERAGE", detail);
             e.data = Some(coverage_reply(json!({}), &m.coverage));
             return Err(e);
         }
@@ -605,7 +750,7 @@ fn publish(
     }
     #[cfg(not(bake_gpu))]
     drop(tracer);
-    drop(std::mem::take(&mut scene.high));
+    drop(std::mem::take(&mut scene.sources));
     let files_ms = ms(start);
     m.timings_ms.insert("through_files".into(), files_ms);
     verify_inputs(&scene.inputs, cancel)?;
@@ -614,8 +759,9 @@ fn publish(
     }
     m.timings_ms.insert("verified".into(), ms(start));
     let bytes = serde_json::to_vec_pretty(&m).map_err(io)?;
-    let mut result = json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
-    m.gpu_report(&mut result);
+    let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":m.pair_ids.len(),"sets":m.sets.len(),"coverage":m.coverage,"through_files_ms":files_ms,"elapsed_ms":ms(start)});
+    m.params.report_settings(&mut result);
+    m.execution_report(&mut result);
     let wrapper = complete_record(&m, &bytes, &result);
     cancelled(cancel)?;
     write_record(dir, BAKE_MANIFEST, &bytes)?;
@@ -671,6 +817,16 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         )?;
     }
     let mut scene = mesh::load(&asset, &params, cancel)?;
+    let high_triangles = scene
+        .sources
+        .iter()
+        .zip(&scene.ids)
+        .filter(|(_, id)| {
+            params.mode == BakeMode::HighToLow
+                || scene.pair_modes.get(*id) == Some(&PairMode::HighToLow)
+        })
+        .map(|(m, _)| m.faces.len())
+        .sum::<usize>();
     cancelled(cancel)?;
     if writing {
         return publish(
@@ -684,12 +840,15 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         );
     }
     if op == "check" {
-        return Ok((
-            json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
-            "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
-            "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()}),
-            vec![],
-        ));
+        let mut result = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),
+            "high_triangles":high_triangles,
+            "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>()});
+        if let Some(bounds) = scene.position_bounds(&params) {
+            result["position_bounds_m"] = json!(bounds);
+        }
+        report_modes(&mut result, &scene.pair_modes);
+        params.report_settings(&mut result);
+        return Ok((result, vec![]));
     }
     let file_count = scene.sets.len() * layouts.len() + 2;
     let files: Vec<_> = scene
@@ -704,10 +863,15 @@ fn execute(op: &str, raw: Value, base: &Path, run: Run<'_>) -> Result<(Value, Ve
         .take(16)
         .collect();
     let input_base = base.canonicalize().map_err(io)?;
-    let mut data = json!({"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
-        "high_triangles":scene.high.iter().map(|m|m.faces.len()).sum::<usize>(),
+    let mut data = json!({"mode":params.mode,"backend":params.backend, "bit_depth":params.bit_depth,"pairs":scene.ids.len(),"sets":scene.sets.len(),"maps":params.maps,"files":files,
+        "high_triangles":high_triangles,
         "low_triangles":scene.sets.values().map(Vec::len).sum::<usize>(),
         "inputs":scene.inputs.keys().filter_map(|p|pathdiff::diff_paths(p,&input_base)).take(16).collect::<Vec<_>>(),"blockers":[]});
+    if let Some(bounds) = scene.position_bounds(&params) {
+        data["position_bounds_m"] = json!(bounds);
+    }
+    report_modes(&mut data, &scene.pair_modes);
+    params.report_settings(&mut data);
     if scene.inputs.len() > 16 {
         data["inputs_total"] = json!(scene.inputs.len());
         data["truncated"] = json!(true)
