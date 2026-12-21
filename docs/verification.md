@@ -75,4 +75,4 @@ The body of the [quick start](../AGENTS.md#quick-start) used 241 tokens under `o
 
 ## Performance against other tools
 
-The [full bake comparison](comparison.md) covers TextureCraft 0.7.3 and Steam Substance 3D Painter 7.4.3. The CPU and a reused D3D11 device each beat both tools in all five rounds at every tested size. At 512² a fresh GPU missed the paired speed target against TextureCraft. The joint accuracy target remains unmet. The source build matched CPU and GPU files in every round.
+The [development comparison](comparison.md#development-comparison) covers TextureCraft 0.7.3 and Substance 3D Painter 7.4.3. BakeKeel CPU and reused DXR both finished ahead of TextureCraft and Painter on median time at every size. Reused DXR had the lowest median throughout. A new DXR device took longer than TextureCraft at 512². Normal files matched between CPU and DXR. At 4096² two AO pixels differed by one level. The joint accuracy target remains unmet. See the [Direct3D 11 archive](comparison.md#direct3d-11-archive) for the earlier five-round test and the [Python height comparison](comparison.md#python-height-bake) for a single-map CPU workload.

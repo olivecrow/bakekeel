@@ -1,99 +1,117 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 993" width="912" height="993" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
-  <title id="title">Median milliseconds through both file writes on the relief tile. Each panel starts at zero.</title>
-  <desc id="desc">512 × 512 px / BakeKeel CPU 62.9. 512 × 512 px / BakeKeel GPU · new 232.9. 512 × 512 px / BakeKeel GPU · reused 27.5. 512 × 512 px / TextureCraft 240.5. 512 × 512 px / Substance 3D Painter 1,224.6. 1024 × 1024 px / BakeKeel CPU 203.9. 1024 × 1024 px / BakeKeel GPU · new 261.1. 1024 × 1024 px / BakeKeel GPU · reused 66.6. 1024 × 1024 px / TextureCraft 946.9. 1024 × 1024 px / Substance 3D Painter 1,380.1. 2048 × 2048 px / BakeKeel CPU 775.4. 2048 × 2048 px / BakeKeel GPU · new 375.5. 2048 × 2048 px / BakeKeel GPU · reused 220.1. 2048 × 2048 px / TextureCraft 3,733.3. 2048 × 2048 px / Substance 3D Painter 2,063.8. 4096 × 4096 px / BakeKeel CPU 3,054.9. 4096 × 4096 px / BakeKeel GPU · new 778.6. 4096 × 4096 px / BakeKeel GPU · reused 665.6. 4096 × 4096 px / TextureCraft 17,445.7. 4096 × 4096 px / Substance 3D Painter 5,044.0</desc>
-  <rect x="0" y="0" width="912" height="993" rx="12" fill="#f5f8fc"/>
-  <text x="24" y="36" font-size="22" font-weight="700" fill="#102e43">Normal + AO  ·  Two PNGs</text>
-  <text x="886" y="35" font-size="16" font-weight="500" fill="#36536c" text-anchor="end">Shorter is faster  ·  Five rounds per size</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 912 1123" width="912" height="1123" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Time through both PNG writes. All four panels start at zero. GPU uses DXR.</title>
+  <desc id="desc">512 × 512 px  ·  Normal + AO / BakeKeel CPU 66.3. 512 × 512 px  ·  Normal + AO / BakeKeel DXR · new 417.4. 512 × 512 px  ·  Normal + AO / BakeKeel DXR · reused 42.7. 512 × 512 px  ·  Normal + AO / TextureCraft 272.4. 512 × 512 px  ·  Normal + AO / Substance 3D Painter 1,265.8. 1024 × 1024 px  ·  Normal + AO / BakeKeel CPU 241.1. 1024 × 1024 px  ·  Normal + AO / BakeKeel DXR · new 495.4. 1024 × 1024 px  ·  Normal + AO / BakeKeel DXR · reused 78.2. 1024 × 1024 px  ·  Normal + AO / TextureCraft 1,078.7. 1024 × 1024 px  ·  Normal + AO / Substance 3D Painter 1,527.8. 2048 × 2048 px  ·  Normal + AO / BakeKeel CPU 836.2. 2048 × 2048 px  ·  Normal + AO / BakeKeel DXR · new 596.4. 2048 × 2048 px  ·  Normal + AO / BakeKeel DXR · reused 206.8. 2048 × 2048 px  ·  Normal + AO / TextureCraft 4,430.5. 2048 × 2048 px  ·  Normal + AO / Substance 3D Painter 2,282.7. 4096 × 4096 px  ·  Normal + AO / BakeKeel CPU 4,245.2. 4096 × 4096 px  ·  Normal + AO / BakeKeel DXR · new 1,332.6. 4096 × 4096 px  ·  Normal + AO / BakeKeel DXR · reused 895.2. 4096 × 4096 px  ·  Normal + AO / TextureCraft 17,874.4. 4096 × 4096 px  ·  Normal + AO / Substance 3D Painter 5,495.8. Height  ·  CPU only / BakeKeel 25.8, 41.5. Height  ·  CPU only / Trimesh + Embree 319.4, 636.5</desc>
+  <rect x="0" y="0" width="912" height="1123" rx="12" fill="#f5f8fc"/>
+  <text x="24" y="36" font-size="22" font-weight="700" fill="#102e43">BakeKeel  ·  PNG output</text>
+  <text x="886" y="35" font-size="16" font-weight="500" fill="#36536c" text-anchor="end">Shorter is faster  ·  Three trials per size</text>
   <rect x="12" y="55" width="888" height="222" rx="8" fill="#ffffff"/>
-  <text x="26" y="82" font-size="18" font-weight="700" fill="#193e56">512 × 512 px</text>
+  <text x="26" y="82" font-size="18" font-weight="700" fill="#193e56">512 × 512 px  ·  Normal + AO</text>
   <text x="881" y="82" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–1,300 ms</text>
   <text x="26" y="111" font-size="17" font-weight="700" fill="#005e50">BakeKeel CPU</text>
   <rect x="262" y="96" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="96" width="23.37" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="111" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">62.9</text>
-  <text x="26" y="145" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · new</text>
+  <rect x="262" y="96" width="24.63" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="111" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">66.3</text>
+  <text x="26" y="145" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · new</text>
   <rect x="262" y="130" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="130" width="86.53" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="145" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">232.9</text>
-  <text x="26" y="179" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · reused</text>
+  <rect x="262" y="130" width="155.08" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="145" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">417.4</text>
+  <text x="26" y="179" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · reused</text>
   <rect x="262" y="164" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="164" width="10.22" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="179" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">27.5</text>
+  <rect x="262" y="164" width="15.86" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="179" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">42.7</text>
   <text x="26" y="213" font-size="17" font-weight="400" fill="#203d54">TextureCraft</text>
   <rect x="262" y="198" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="198" width="89.36" height="16" rx="2" fill="#415fae"/>
-  <text x="881" y="213" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">240.5</text>
+  <rect x="262" y="198" width="101.21" height="16" rx="2" fill="#415fae"/>
+  <text x="881" y="213" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">272.4</text>
   <text x="26" y="247" font-size="17" font-weight="400" fill="#203d54">Substance 3D Painter</text>
   <rect x="262" y="232" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="232" width="454.99" height="16" rx="2" fill="#99502a"/>
-  <text x="881" y="247" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">1,224.6</text>
+  <rect x="262" y="232" width="470.29" height="16" rx="2" fill="#99502a"/>
+  <text x="881" y="247" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">1,265.8</text>
   <rect x="12" y="287" width="888" height="222" rx="8" fill="#ffffff"/>
-  <text x="26" y="314" font-size="18" font-weight="700" fill="#193e56">1024 × 1024 px</text>
-  <text x="881" y="314" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–1,500 ms</text>
+  <text x="26" y="314" font-size="18" font-weight="700" fill="#193e56">1024 × 1024 px  ·  Normal + AO</text>
+  <text x="881" y="314" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–1,600 ms</text>
   <text x="26" y="343" font-size="17" font-weight="700" fill="#005e50">BakeKeel CPU</text>
   <rect x="262" y="328" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="328" width="65.66" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="343" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">203.9</text>
-  <text x="26" y="377" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · new</text>
+  <rect x="262" y="328" width="72.78" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="343" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">241.1</text>
+  <text x="26" y="377" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · new</text>
   <rect x="262" y="362" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="362" width="84.07" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="377" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">261.1</text>
-  <text x="26" y="411" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · reused</text>
+  <rect x="262" y="362" width="149.55" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="377" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">495.4</text>
+  <text x="26" y="411" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · reused</text>
   <rect x="262" y="396" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="396" width="21.45" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="411" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">66.6</text>
+  <rect x="262" y="396" width="23.61" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="411" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">78.2</text>
   <text x="26" y="445" font-size="17" font-weight="400" fill="#203d54">TextureCraft</text>
   <rect x="262" y="430" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="430" width="304.90" height="16" rx="2" fill="#415fae"/>
-  <text x="881" y="445" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">946.9</text>
+  <rect x="262" y="430" width="325.63" height="16" rx="2" fill="#415fae"/>
+  <text x="881" y="445" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">1,078.7</text>
   <text x="26" y="479" font-size="17" font-weight="400" fill="#203d54">Substance 3D Painter</text>
   <rect x="262" y="464" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="464" width="444.39" height="16" rx="2" fill="#99502a"/>
-  <text x="881" y="479" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">1,380.1</text>
+  <rect x="262" y="464" width="461.20" height="16" rx="2" fill="#99502a"/>
+  <text x="881" y="479" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">1,527.8</text>
   <rect x="12" y="519" width="888" height="222" rx="8" fill="#ffffff"/>
-  <text x="26" y="546" font-size="18" font-weight="700" fill="#193e56">2048 × 2048 px</text>
-  <text x="881" y="546" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–4,000 ms</text>
+  <text x="26" y="546" font-size="18" font-weight="700" fill="#193e56">2048 × 2048 px  ·  Normal + AO</text>
+  <text x="881" y="546" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–4,500 ms</text>
   <text x="26" y="575" font-size="17" font-weight="700" fill="#005e50">BakeKeel CPU</text>
   <rect x="262" y="560" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="560" width="93.63" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="575" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">775.4</text>
-  <text x="26" y="609" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · new</text>
+  <rect x="262" y="560" width="89.75" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="575" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">836.2</text>
+  <text x="26" y="609" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · new</text>
   <rect x="262" y="594" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="594" width="45.34" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="609" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">375.5</text>
-  <text x="26" y="643" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · reused</text>
+  <rect x="262" y="594" width="64.01" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="609" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">596.4</text>
+  <text x="26" y="643" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · reused</text>
   <rect x="262" y="628" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="628" width="26.58" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="643" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">220.1</text>
+  <rect x="262" y="628" width="22.20" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="643" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">206.8</text>
   <text x="26" y="677" font-size="17" font-weight="400" fill="#203d54">TextureCraft</text>
   <rect x="262" y="662" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="662" width="450.80" height="16" rx="2" fill="#415fae"/>
-  <text x="881" y="677" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">3,733.3</text>
+  <rect x="262" y="662" width="475.54" height="16" rx="2" fill="#415fae"/>
+  <text x="881" y="677" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">4,430.5</text>
   <text x="26" y="711" font-size="17" font-weight="400" fill="#203d54">Substance 3D Painter</text>
   <rect x="262" y="696" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="696" width="249.20" height="16" rx="2" fill="#99502a"/>
-  <text x="881" y="711" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">2,063.8</text>
+  <rect x="262" y="696" width="245.01" height="16" rx="2" fill="#99502a"/>
+  <text x="881" y="711" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">2,282.7</text>
   <rect x="12" y="751" width="888" height="222" rx="8" fill="#ffffff"/>
-  <text x="26" y="778" font-size="18" font-weight="700" fill="#193e56">4096 × 4096 px</text>
+  <text x="26" y="778" font-size="18" font-weight="700" fill="#193e56">4096 × 4096 px  ·  Normal + AO</text>
   <text x="881" y="778" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">0–18,000 ms</text>
   <text x="26" y="807" font-size="17" font-weight="700" fill="#005e50">BakeKeel CPU</text>
   <rect x="262" y="792" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="792" width="81.97" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="807" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">3,054.9</text>
-  <text x="26" y="841" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · new</text>
+  <rect x="262" y="792" width="113.91" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="807" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">4,245.2</text>
+  <text x="26" y="841" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · new</text>
   <rect x="262" y="826" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="826" width="20.89" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="841" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">778.6</text>
-  <text x="26" y="875" font-size="17" font-weight="700" fill="#005e50">BakeKeel GPU · reused</text>
+  <rect x="262" y="826" width="35.76" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="841" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">1,332.6</text>
+  <text x="26" y="875" font-size="17" font-weight="700" fill="#005e50">BakeKeel DXR · reused</text>
   <rect x="262" y="860" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="860" width="17.86" height="16" rx="2" fill="#007660"/>
-  <text x="881" y="875" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">665.6</text>
+  <rect x="262" y="860" width="24.02" height="16" rx="2" fill="#007660"/>
+  <text x="881" y="875" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">895.2</text>
   <text x="26" y="909" font-size="17" font-weight="400" fill="#203d54">TextureCraft</text>
   <rect x="262" y="894" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="894" width="468.13" height="16" rx="2" fill="#415fae"/>
-  <text x="881" y="909" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">17,445.7</text>
+  <rect x="262" y="894" width="479.63" height="16" rx="2" fill="#415fae"/>
+  <text x="881" y="909" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">17,874.4</text>
   <text x="26" y="943" font-size="17" font-weight="400" fill="#203d54">Substance 3D Painter</text>
   <rect x="262" y="928" width="483" height="16" rx="2" fill="#e8eef5"/>
-  <rect x="262" y="928" width="135.35" height="16" rx="2" fill="#99502a"/>
-  <text x="881" y="943" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">5,044.0</text>
+  <rect x="262" y="928" width="147.47" height="16" rx="2" fill="#99502a"/>
+  <text x="881" y="943" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">5,495.8</text>
+  <rect x="12" y="983" width="888" height="120" rx="8" fill="#ffffff"/>
+  <text x="26" y="1010" font-size="18" font-weight="700" fill="#193e56">Height  ·  CPU only</text>
+  <text x="544" y="1010" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">512²  ·  0–700 ms</text>
+  <text x="882" y="1010" font-size="16" font-weight="600" fill="#36536c" text-anchor="end">1024²  ·  0–700 ms</text>
+  <text x="26" y="1039" font-size="17" font-weight="700" fill="#005e50">BakeKeel</text>
+  <rect x="243" y="1024" width="210" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="243" y="1024" width="7.74" height="16" rx="2" fill="#007660"/>
+  <text x="544" y="1039" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">25.8</text>
+  <rect x="571" y="1024" width="208" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="571" y="1024" width="12.33" height="16" rx="2" fill="#007660"/>
+  <text x="882" y="1039" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">41.5</text>
+  <text x="26" y="1073" font-size="17" font-weight="400" fill="#203d54">Trimesh + Embree</text>
+  <rect x="243" y="1058" width="210" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="243" y="1058" width="95.82" height="16" rx="2" fill="#49647a"/>
+  <text x="544" y="1073" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">319.4</text>
+  <rect x="571" y="1058" width="208" height="16" rx="2" fill="#e8eef5"/>
+  <rect x="571" y="1058" width="189.13" height="16" rx="2" fill="#49647a"/>
+  <text x="882" y="1073" font-size="17" font-weight="600" fill="#152f44" text-anchor="end">636.5</text>
 </svg>

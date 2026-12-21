@@ -96,13 +96,13 @@ Try [three 16-bit texture sets](examples/job-gpu-sets.json) with `.\bakekeel.exe
 
 ## Benchmarks
 
-On a **4096 × 4096 relief tile**, BakeKeel wrote tangent normals and AO in **666 ms** with a reused GPU device, **779 ms** with a new device and **3,055 ms** on CPU. Substance 3D Painter took **5,044 ms** and TextureCraft took **17,446 ms**. Each panel has its own scale.
+**Development `971320d` · Windows DXR.** BakeKeel wrote 4096² tangent normals and AO in **895.2 ms** on a reused GPU device, **1,332.6 ms** with a new device and **4,245.2 ms** on CPU. Substance 3D Painter took **5,495.8 ms** and TextureCraft took **17,874.4 ms**. Compare bars within each panel.
 
-![Median times for 512, 1024, 2048 and 4096 px tiles. BakeKeel CPU and reused GPU finished ahead of both other tools at all four sizes.](docs/benchmarks.svg)
+![Three-run median times across four tile sizes. BakeKeel CPU and reused DXR finished ahead of TextureCraft and Painter. TextureCraft was faster than a new DXR device at 512 squared. Height timings compare CPU workflows.](docs/benchmarks.svg)
 
-[Full comparison and error measurements](docs/comparison.md) · Five rounds per size, Windows x64, Ryzen 5 5600X and RTX 3070. The archived comparison used BakeKeel Direct3D 11, TextureCraft 0.7.3 and Substance 3D Painter 7.4.3. Timing starts with inputs ready and ends after both 8-bit PNG writes. Each tool used its own export path.
+[Timings, retries and pixel checks](docs/comparison.md#development-comparison) · Ryzen 5 5600X and RTX 3070. The timer covers baking through two 8-bit PNG writes with inputs ready. Each tool used its own export path. TextureCraft beat a fresh DXR device at 512². At 4096² the CPU and DXR normal files matched and two AO pixels differed by one level.
 
-At 512² a new GPU device beat TextureCraft in only two of five paired runs. The combined normal and AO accuracy target was unmet. [Later DXR measurements](docs/dxr.md#full-4k-jobs) use different jobs.
+[Python height bake](docs/comparison.md#python-height-bake) · For a single 1024² height map on CPU, BakeKeel took **41.5 ms** and a Python implementation using Trimesh and Embree took **636.5 ms**. The maximum difference was one 8-bit level. This separate task excludes startup and imports.
 
 ## Input limits
 

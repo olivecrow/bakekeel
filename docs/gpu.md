@@ -4,7 +4,7 @@ These measurements predate the automatic DXR path. See [DXR and multi-set result
 
 Use the default CPU for small, one-off bakes. Try [`params.backend` set to `"gpu"`](usage.md#cpu-or-gpu) for expensive shading or a batch that can keep a device open. These results cover one Windows x86-64 desktop with a Ryzen 5 5600X, 12 Rayon workers, GeForce RTX 3070 8 GB, driver 621.40, Rust 1.94.1 and locked release builds. The measured GPU path used Direct3D 11 compute on the default hardware adapter.
 
-See [TextureCraft and Painter](comparison.md) for an additional four-size comparison with the same source build.
+See [TextureCraft and Painter](comparison.md#direct3d-11-archive) for an additional four-size comparison with the same source build.
 
 ## A fresh CLI process per bake
 
