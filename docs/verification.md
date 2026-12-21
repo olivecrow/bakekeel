@@ -1,5 +1,7 @@
 # Verification
 
+## Historical beta 2 checks
+
 Tested on Windows x86-64 MSVC with Rust 1.94.1. The binary reports `bakekeel 0.1.0-beta.2` with `--version`. The packaged build identifies `v0.1.0-beta.2` in `describe --json`. Other platforms are unverified.
 
 | Keel v1 check | Observed result |

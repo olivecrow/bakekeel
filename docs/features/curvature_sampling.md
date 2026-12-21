@@ -6,7 +6,7 @@ Select [curvature](curvature.md), `"curvature_radius_m":0.003` and `"curvature_r
 
 Project the normal change onto the radial direction. A miss contributes zero. Store 0.5 plus half the mean. More rays reduce orientation bias at higher cost. This single-radius estimate has no automatic contrast scaling. In the example the plane interior stays near 0.5. Check a convex bend above neutral and a concave bend below. See [Adobe curvature](https://experienceleague.adobe.com/en/docs/substance-3d/bakers/bakers-settings/curvature-from-mesh).
 
-Use a development CPU build and a fresh destination for the [example](../../examples/job-mixed.json).
+Use a CPU build with the advertised feature and a fresh destination for the [example](../../examples/job-mixed.json).
 
 ```powershell
 .\bakekeel.exe plan --request examples/job-mixed.json --json

@@ -11,7 +11,7 @@ Bake linear mesh maps from prepared OBJ files. Check capabilities in the [featur
 .\bakekeel.exe describe run --schema --json
 ```
 
-Use a fresh destination. Verify inputs, UVs, normal convention, set coverage and diagnostics.
+Start with an approved triangulated receiver and UV revision. Match the target tangent basis and Y sign. Use a fresh destination.
 
 ```powershell
 .\bakekeel.exe plan --request examples/job.json --json
@@ -19,7 +19,7 @@ Use a fresh destination. Verify inputs, UVs, normal convention, set coverage and
 .\bakekeel.exe check --request examples/verify.json --json
 ```
 
-Require exit 0 and `passed:true`. Exit 3 means rejected, 2 invalid, 1 incomplete.
+For [verification](docs/features/check.md) require exit 0, `ok:true` and `passed:true`. Exit 3 means rejected, 2 invalid, 1 incomplete. Check the saved result before painting. Inspect coverage across all sets, including tiny islands and borders. Compare seams and intended relief under moving light. A self-bake cannot add missing geometry.
 
 Check `platform.cpu_maps`, `platform.gpu_maps` and `platform.cpu_only_options`. See [eleven outputs](examples/job-maps.json), [LOD0](docs/features/self_bake.md) and [mixed sources](docs/features/mixed.md). Investigate `INWARD_EMPTY` before using hemisphere thickness.
 
@@ -33,7 +33,7 @@ Check `platform.cpu_maps`, `platform.gpu_maps` and `platform.cpu_only_options`. 
 6. **Document each feature.** Give each operation or capability its own task guide, a short example, prerequisites, expected result and checks. Maintain a separate categorized index, links to related features and a path back. Keep discovery, embedded guides, examples and packaged files in sync. Check links and examples after changes.
 7. **Distribute without an installer.** Document a terminal download, verification and first use from a clean directory. Publish portable Keel archives with checksums per supported target. Keep WorldYard installable by copying the skill from an authorized checkout. Require no project-specific path or global installation.
 8. **Keep all four independent.** No sibling checkout, binary, private guide, engine or running service is a required dependency. Test standalone jobs with neutral inputs. Keep file exchange optional. Without PolyKeel, WorldYard can model with Blender (including external Blender MCP), Three.js or another modeler. Without BakeKeel use a capable baker such as TextureCraft or Substance Painter. Without UVKeel use Blender, Three.js with suitable UV tooling or another UV author. Verify the same deliverables and disclose missing coverage.
-9. **Keep WorldYard development current.** When a Keel capability, interface, packaging or limitation changes, update the corresponding WorldYard `development` discovery and workflow guidance alongside it. Compare actual build discovery and examples, including pending changes. Distinguish development-only functionality from verified releases. Keep private material out of public repositories. If the private checkout is unavailable, record the precise follow-up without blocking standalone use.
+9. **Use current development builds.** For WorldYard and Keel development, examples and integration tests, use each selected tool’s latest local `development` tree, including pending edits, additions and removals. Rebuild changed inputs and verify the binary, matching SDK where applicable and `describe --json`. Honor explicit pins and preserve active jobs. Report unavailable builds instead of silently using a release. Keep WorldYard guidance in sync and release evidence separate. Never publish private material.
 
 ## Product boundary
 

@@ -8,7 +8,7 @@ Cast about the negative source shading normal. Use the closest back-facing inter
 
 Inspect `inward_rays`, `inward_misses`, `inward_empty_samples` and `first_inward_empty` in [coverage](manifests.md). Zero counts may be omitted. An `INWARD_EMPTY` warning on run and result check reports the total number of samples without evidence. In the example the open canopy has no exits, so its map is black and every sample is reported empty. The slab has a positive interior response. Primary failures still reject the entire job. Compare [Adobe thickness](https://experienceleague.adobe.com/en/docs/substance-3d/bakers/bakers-settings/thickness-map-from-mesh).
 
-Use a development CPU build and a fresh destination for the [example](../../examples/job-mixed.json).
+Use a CPU build with the advertised feature and a fresh destination for the [example](../../examples/job-mixed.json).
 
 ```powershell
 .\bakekeel.exe plan --request examples/job-mixed.json --json

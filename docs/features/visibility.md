@@ -11,7 +11,7 @@ Choose [AO](ao.md), [bent normals](bent_normal.md) or both. Keep `ao_rays` in 1â
 
 In the [two-set fixture](../../examples/mixed.json), compare `scene` with `pair` in fresh destinations. The base darkens and the direction bends away from the canopy only under scene scope. Compare the available controls with [Adobe AO](https://experienceleague.adobe.com/en/docs/substance-3d/bakers/bakers-settings/ambient-occlusion-from-mesh).
 
-Use a development CPU build and a fresh destination for the [example](../../examples/job-mixed.json).
+Use a CPU build with the advertised feature and a fresh destination for the [example](../../examples/job-mixed.json).
 
 ```powershell
 .\bakekeel.exe plan --request examples/job-mixed.json --json

@@ -11,7 +11,7 @@ Select `"maps":["id"]` and choose `id_source`. The source is High for transfers 
 
 Expect a smooth 16-bit gradient in `tile/id.png`. Switch to `group` or `mesh` in a fresh destination to see two discrete regions. Compare [Adobe color sources](https://experienceleague.adobe.com/en/docs/substance-3d/bakers/bakers-settings/color-map-from-mesh).
 
-Use a development CPU build and a fresh destination for the [example](../../examples/job-colors.json).
+Use a CPU build with the advertised feature and a fresh destination for the [example](../../examples/job-colors.json).
 
 ```powershell
 .\bakekeel.exe plan --request examples/job-colors.json --json
