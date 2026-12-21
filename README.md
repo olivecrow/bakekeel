@@ -2,7 +2,7 @@
 
 **Windows x86-64 · JSON CLI and Rust library · MIT**
 
-[Agent quick start](AGENT.md) · [All features](docs/usage.md) · [PolyKeel example](docs/polykeel.md) · [Verification](docs/verification.md) · [Benchmarks](#benchmarks)
+[Agent quick start](AGENTS.md#quick-start) · [All features](docs/usage.md) · [PolyKeel example](docs/polykeel.md) · [Verification](docs/verification.md) · [Benchmarks](#benchmarks)
 
 BakeKeel projects detail from high-resolution meshes onto UV-mapped game meshes. Bake [tangent and object normals](docs/features/normals.md) separately or together. Add ambient occlusion, curvature and thickness. Write separate PNGs or pack channels into a mask. Each job bakes every pair and texture set. The default is CPU. The Windows x64 beta offers [GPU acceleration](docs/features/gpu.md) with automatic DXR and Direct3D 11 selection.
 

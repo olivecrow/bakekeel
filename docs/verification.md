@@ -71,7 +71,7 @@ Run the [example commands](../README.md#bake-the-example) with a fresh destinati
 
 Use `cargo test --locked --release -- --include-ignored --test-threads=1` on Windows with hardware D3D11 to include device tests. On a DXR adapter, confirm the [three-set example](usage.md#three-texture-sets-in-one-job) reports `d3d12_dxr`. Repeat the tests with `--no-default-features --features gpu` before the `--` separator for D3D11 only. Run `cargo test --locked --release --no-default-features` for CPU only. Rebuild with `cargo build --locked --release` to restore the default binary.
 
-The agent guide stays within 250 tokens using o200k_base, including its final newline.
+The body of the [quick start](../AGENTS.md#quick-start) used 241 tokens under `o200k_base`, including its final LF. This count excludes the heading and repository rules.
 
 ## Performance against other tools
 

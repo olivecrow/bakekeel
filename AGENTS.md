@@ -1,5 +1,28 @@
 # BakeKeel repository instructions
 
+## Quick start
+
+Bake linear mesh maps from prepared OBJ files. Check capabilities in the [feature index](docs/usage.md) and on the selected build.
+
+```powershell
+.\bakekeel.exe describe --json
+.\bakekeel.exe describe --features --json
+.\bakekeel.exe describe --feature mixed --json
+.\bakekeel.exe describe run --schema --json
+```
+
+Use a fresh destination. Verify inputs, UVs, normal convention, set coverage and diagnostics.
+
+```powershell
+.\bakekeel.exe plan --request examples/job.json --json
+.\bakekeel.exe run --request examples/job.json --json
+.\bakekeel.exe check --request examples/verify.json --json
+```
+
+Require exit 0 and `passed:true`. Exit 3 means rejected, 2 invalid, 1 incomplete.
+
+Check `platform.cpu_maps`, `platform.gpu_maps` and `platform.cpu_only_options`. See [eleven outputs](examples/job-maps.json), [LOD0](docs/features/self_bake.md) and [mixed sources](docs/features/mixed.md). Investigate `INWARD_EMPTY` before using hemisphere thickness.
+
 ## Shared rules for WorldYard and the Keel tools
 
 1. **Develop on `development`. Release from `main`.** Apply this by default, including documentation, tests and commits. Check the branch and working tree before editing and again before committing. Track `origin/development` if available. If neither exists, create `development` from the intended base, normally `main`. Preserve staged, unstaged and untracked work. Never force a switch. Reserve promotion to `main`, release builds for distribution, tagging and publishing for an explicit release request.
@@ -22,4 +45,4 @@ Compare discovery, schemas, examples, guides, package contents and decoded file 
 
 ## Working in BakeKeel
 
-Use [the quick start](AGENT.md) and [feature index](docs/usage.md). Build with `cargo build --locked --release`. Run `cargo test --locked --release --workspace` and check the CLI from a fresh directory. Verify CPU jobs first. Report the actual GPU backend when used. Keep the full bake and manifest checks working without any external modeler.
+See the [feature index](docs/usage.md). Build with `cargo build --locked --release`. Run `cargo test --locked --release --workspace` and check the CLI from a fresh directory. Verify CPU jobs first. Report the actual GPU backend when used. Keep the full bake and manifest checks working without any external modeler.

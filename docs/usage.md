@@ -11,7 +11,7 @@ Use this page to find a task. Open only its linked guide. Each ID also works off
 
 The first command lists build capabilities. The second returns every feature ID, description, package path and build availability. The third adds the requested Markdown guide. The last gives exact fields, limits, defaults and effects for one operation. GPU availability here refers to compiled support. Only a bake tests the device.
 
-[Quick start](../AGENT.md) · [Examples](../README.md#bake-the-example) · [Verification](verification.md)
+[Quick start](../AGENTS.md#quick-start) · [Examples](../README.md#bake-the-example) · [Verification](verification.md)
 
 ## Job operations
 
